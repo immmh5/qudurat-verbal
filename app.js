@@ -1,0 +1,1977 @@
+(() => {
+  'use strict';
+
+  // ---------- State ----------
+  const state = {
+    allQuestions: [],
+    questions: [],        // current session questions
+    filteredByTest: [],   // questions for selected test
+    selectedTestKey: null, // "t{test}-m{model}" or "all"
+    mode: 'learn',        // learn | test | flash
+    index: 0,
+    answers: {},          // qid -> { choice, correct, graded, at } (last attempt summary, compat)
+    reviews: {},          // legacy compat (migrated into mistakes/attempts)
+    mistakes: {},         // qid -> { inMistakes, reasons:{wrong,unsure,manual}, addedAt, lastAt }
+    attemptsByQid: {},    // qid -> [ {attempt, qid, testKey, questionNumber, choice, correct, at, durationMs, mode, sessionId} ]
+    session: null,        // { id, mode, questionIds, index, startedAt, finished, durationSec, remainingSec }
+    timerId: null,
+    lastSavedAt: null,
+    selectedMistakeIds: {}, // qid -> true (manual selection in mistakes page)
+    tts: { voices: [], arabicVoices: [], selected: null, auto: false, supported: false,
+           mode: 'edge', edgeVoice: 'ar-SA-ZariyahNeural', rate: '+0%', edgeAvailable: false,
+           audio: null, playbackRate: 1.15, reqSeq: 0, fetchController: null,
+           lastText: '', lastQid: null, isPlaying: false, prefetchControllers: new Map(), autoSpeakTimer: null },
+  };
+
+  const els = {
+    testsList: document.getElementById('testsList'),
+    continueBtn: document.getElementById('continueBtn'),
+    reviewPageBtn: document.getElementById('reviewPageBtn'),
+    refreshBtn: document.getElementById('refreshBtn'),
+    backupBtn: document.getElementById('backupBtn'),
+    restoreBtn: document.getElementById('restoreBtn'),
+    restoreInput: document.getElementById('restoreInput'),
+    saveStatus: document.getElementById('saveStatus'),
+    pageTitle: document.getElementById('pageTitle'),
+    pageSubtitle: document.getElementById('pageSubtitle'),
+    globalProgressPill: document.getElementById('globalProgressPill'),
+    statTotal: document.getElementById('statTotal'),
+    statAnswered: document.getElementById('statAnswered'),
+    statCorrect: document.getElementById('statCorrect'),
+    statNoAnswer: document.getElementById('statNoAnswer'),
+    modeSwitch: document.getElementById('modeSwitch'),
+    emptyState: document.getElementById('emptyState'),
+    questionView: document.getElementById('questionView'),
+    resultView: document.getElementById('resultView'),
+    qTestModel: document.getElementById('qTestModel'),
+    qType: document.getElementById('qType'),
+    qNoAnswerBadge: document.getElementById('qNoAnswerBadge'),
+    qCounter: document.getElementById('qCounter'),
+    timer: document.getElementById('timer'),
+    progressBar: document.getElementById('progressBar'),
+    passageBox: document.getElementById('passageBox'),
+    questionText: document.getElementById('questionText'),
+    optionsList: document.getElementById('optionsList'),
+    feedbackBox: document.getElementById('feedbackBox'),
+    prevBtn: document.getElementById('prevBtn'),
+    nextBtn: document.getElementById('nextBtn'),
+    revealBtn: document.getElementById('revealBtn'),
+    speakBtn: document.getElementById('speakBtn'),
+    speakPassageBtn: document.getElementById('speakPassageBtn'),
+    autoSpeakToggle: document.getElementById('autoSpeakToggle'),
+    ttsVoiceSelect: document.getElementById('ttsVoiceSelect'),
+    ttsRateRange: document.getElementById('ttsRateRange'),
+    ttsRateLabel: document.getElementById('ttsRateLabel'),
+    ttsVoiceStatus: document.getElementById('ttsVoiceStatus'),
+    unsureBtn: document.getElementById('unsureBtn'),
+    markReviewBtn: document.getElementById('markReviewBtn'),
+    removeReviewBtn: document.getElementById('removeReviewBtn'),
+    reviewBadge: document.getElementById('reviewBadge'),
+    reviewPanel: document.getElementById('reviewPanel'),
+    reviewCountInfo: document.getElementById('reviewCountInfo'),
+    reviewStats: document.getElementById('reviewStats'),
+    reviewFilterReason: document.getElementById('reviewFilterReason'),
+    reviewFilterTest: document.getElementById('reviewFilterTest'),
+    reviewFilterType: document.getElementById('reviewFilterType'),
+    reviewFilterWrongCount: document.getElementById('reviewFilterWrongCount'),
+    reviewFilterLastResult: document.getElementById('reviewFilterLastResult'),
+    reviewOrder: document.getElementById('reviewOrder'),
+    reviewSelectAllBtn: document.getElementById('reviewSelectAllBtn'),
+    reviewSelectNoneBtn: document.getElementById('reviewSelectNoneBtn'),
+    reviewSelectWrongAnyBtn: document.getElementById('reviewSelectWrongAnyBtn'),
+    reviewSelectLastWrongBtn: document.getElementById('reviewSelectLastWrongBtn'),
+    reviewSelectWrongGt1Btn: document.getElementById('reviewSelectWrongGt1Btn'),
+    startReviewSessionBtn: document.getElementById('startReviewSessionBtn'),
+    reviewList: document.getElementById('reviewList'),
+    questionListPanel: document.getElementById('questionListPanel'),
+    endSessionBtn: document.getElementById('endSessionBtn'),
+    resultTitle: document.getElementById('resultTitle'),
+    resultSummary: document.getElementById('resultSummary'),
+    resultGrid: document.getElementById('resultGrid'),
+    reviewWrongBtn: document.getElementById('reviewWrongBtn'),
+    backHomeBtn: document.getElementById('backHomeBtn'),
+    questionList: document.getElementById('questionList'),
+    selectedTestInfo: document.getElementById('selectedTestInfo'),
+  };
+
+  // ---------- Utils ----------
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+  function uid(q) {
+    if (q.id) return String(q.id);
+    return `t${q.test_number ?? 'x'}-m${q.model_number ?? 'x'}-q${q.question_number ?? 'x'}-${hash(q.question || '')}`;
+  }
+  function hash(str) {
+    let h = 0;
+    for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }
+    return Math.abs(h).toString(36);
+  }
+  function hasCorrect(q) {
+    return q && typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '' && !q.needs_review_for_answer;
+  }
+  function normalizeQuestion(raw) {
+    const q = { ...raw };
+    q._id = uid(q);
+    q.type = q.type || 'غير مصنف';
+    q.options = Array.isArray(q.options) ? q.options.map(o => ({
+      label: String(o.label ?? '').trim(),
+      text: String(o.text ?? '').trim(),
+    })).filter(o => o.label && o.text) : [];
+    // normalize correct answer: keep as-is label if present
+    if (q.correct_answer === undefined) q.correct_answer = null;
+    if (q.correct_answer === '') q.correct_answer = null;
+    // treat as no-answer when null
+    q._hasAnswer = q.correct_answer !== null && q.correct_answer !== undefined;
+    // derive test/model labels
+    q._test = q.test_number ?? null;
+    q._model = q.model_number ?? null;
+    q.model_range = q.model_range ?? null;
+    return q;
+  }
+  function testKey(q) {
+    const range = q.model_range || q._model_range;
+    if (q._model != null) return `t${q._test ?? 'x'}-m${q._model}`;
+    if (range) return `t${q._test ?? 'x'}-r${range}`;
+    return `t${q._test ?? 'x'}-m${q._model ?? 'x'}`;
+  }
+  function testLabel(qOrKey, qObj) {
+    if (typeof qOrKey === 'string') {
+      const mr = qOrKey.match(/^t(.+)-m(.+)$/);
+      if (mr) {
+        const t = mr[1] === 'x' ? '؟' : mr[1];
+        const mo = mr[2] === 'x' ? '؟' : mr[2];
+        if (qObj && qObj.model_range) return `اختبار ${t} — نماذج ${qObj.model_range}`;
+        return `اختبار ${t} — نموذج ${mo}`;
+      }
+      const rr = qOrKey.match(/^t(.+)-r(.+)$/);
+      if (rr) return `اختبار ${rr[1]} — نماذج ${rr[2]}`;
+      return 'اختبار';
+    }
+    const t = qOrKey._test ?? '؟';
+    if (qOrKey._model != null) return `اختبار ${t} — نموذج ${qOrKey._model}`;
+    if (qOrKey.model_range) return `اختبار ${t} — نماذج ${qOrKey.model_range}`;
+    return `اختبار ${t}`;
+  }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+  function nowIso() { return new Date().toISOString(); }
+  function newSessionId() { return 's_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2,8); }
+  function modeLabel(m) { return ({learn:'تعلم', test:'اختبار', flash:'فلاش', review:'مراجعة', mistakes:'أخطاء'})[m] || (m||'—'); }
+  function fmtDt(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '—';
+    return d.toLocaleString('ar-SA', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
+  }
+
+  // ---------- Attempts / Mistakes logic ----------
+  function ensureMistake(qid) {
+    if (!state.mistakes[qid]) {
+      state.mistakes[qid] = { qid, inMistakes: false, reasons: { wrong:false, unsure:false, manual:false }, addedAt: null, lastAt: null };
+    }
+    const m = state.mistakes[qid];
+    if (!m.reasons) m.reasons = { wrong:false, unsure:false, manual:false };
+    return m;
+  }
+
+  function ensureAttempts(qid) {
+    if (!Array.isArray(state.attemptsByQid[qid])) state.attemptsByQid[qid] = [];
+    return state.attemptsByQid[qid];
+  }
+
+  function getQuestionAttempts(qid) {
+    return ensureAttempts(qid);
+  }
+
+  function getAttemptStats(qid) {
+    const arr = getQuestionAttempts(qid);
+    let correct = 0, wrong = 0, ungraded = 0;
+    for (const a of arr) {
+      if (a.correct === true) correct++;
+      else if (a.correct === false) wrong++;
+      else ungraded++;
+    }
+    return {
+      total: arr.length,
+      correct,
+      wrong,
+      ungraded,
+      first: arr[0] || null,
+      last: arr[arr.length - 1] || null,
+      lastAt: arr.length ? (arr[arr.length - 1].at || null) : null,
+    };
+  }
+
+  function resultIcon(v) {
+    if (v === true) return '✓';
+    if (v === false) return '✗';
+    return '•';
+  }
+
+  function resultSeq(arr, limit = 12) {
+    const a = Array.isArray(arr) ? arr : [];
+    const tail = a.slice(-limit);
+    return tail.map(x => resultIcon(x.correct)).join(' ');
+  }
+
+  function normalizeAttempt(raw, qid, fallbackN) {
+    const a = { ...(raw || {}) };
+    a.qid = String(a.qid || qid);
+    a.n = Number(a.n || a.attempt || fallbackN || 0) || fallbackN || 0;
+    a.choice = (a.choice == null ? null : String(a.choice));
+    a.correct = (a.correct === true || a.correct === false) ? a.correct : (a.result === 'correct' ? true : (a.result === 'wrong' ? false : null));
+    a.at = a.at || a.date || a.timestamp || null;
+    a.durationMs = (typeof a.durationMs === 'number' ? a.durationMs : (typeof a.duration_ms === 'number' ? a.duration_ms : null));
+    a.mode = a.mode || a.sessionMode || null;
+    a.sessionId = a.sessionId || a.session_id || null;
+    a.testKey = a.testKey || a.test_key || null;
+    a.questionNumber = (a.questionNumber ?? a.question_number ?? null);
+    return a;
+  }
+
+  function sortAttempts(arr) {
+    return arr.sort((a,b) => {
+      const ta = Date.parse(a.at || 0) || 0;
+      const tb = Date.parse(b.at || 0) || 0;
+      if (ta !== tb) return ta - tb;
+      return (Number(a.n||0) - Number(b.n||0));
+    });
+  }
+
+  function migrateProgressData(p) {
+    if (!p || typeof p !== 'object') return p;
+    const out = { ...p };
+    out.answers = (out.answers && typeof out.answers === 'object') ? { ...out.answers } : {};
+    out.mistakes = (out.mistakes && typeof out.mistakes === 'object') ? { ...out.mistakes } : {};
+    out.attemptsByQid = (out.attemptsByQid && typeof out.attemptsByQid === 'object') ? { ...out.attemptsByQid } : {};
+    out.reviews = (out.reviews && typeof out.reviews === 'object') ? { ...out.reviews } : {};
+
+    // normalize existing attempts
+    for (const [qid, arr] of Object.entries(out.attemptsByQid)) {
+      const list = Array.isArray(arr) ? arr.map((a,i)=>normalizeAttempt(a,qid,i+1)) : [];
+      sortAttempts(list);
+      list.forEach((a,i)=>{ a.n = i+1; a.qid = qid; });
+      out.attemptsByQid[qid] = list;
+    }
+
+    // migrate legacy reviews -> mistakes + attempts (without deleting legacy)
+    for (const [qid, rev] of Object.entries(out.reviews)) {
+      if (!rev || typeof rev !== 'object') continue;
+      const m = out.mistakes[qid] || { qid, inMistakes:false, reasons:{wrong:false,unsure:false,manual:false}, addedAt:null, lastAt:null };
+      m.reasons = m.reasons || {wrong:false,unsure:false,manual:false};
+      if (rev.reasons?.wrong) m.reasons.wrong = true;
+      if (rev.reasons?.unsure) m.reasons.unsure = true;
+      if (rev.reasons?.manual) m.reasons.manual = true;
+      if (rev.inReview) m.inMistakes = true;
+      if (Number(rev.wrongCount || 0) > 0) { m.reasons.wrong = true; m.inMistakes = true; }
+      if (!m.addedAt && rev.addedAt) m.addedAt = rev.addedAt;
+      if (!m.lastAt && rev.lastAt) m.lastAt = rev.lastAt;
+      out.mistakes[qid] = m;
+
+      // reconstruct attempts from review history if missing
+      const existing = Array.isArray(out.attemptsByQid[qid]) ? out.attemptsByQid[qid] : [];
+      if (existing.length === 0 && Array.isArray(rev.history)) {
+        const ans = rev.history.filter(h => h && h.action === 'answer');
+        const list = ans.map((h, i) => normalizeAttempt({
+          qid,
+          n: i+1,
+          choice: h.choice ?? null,
+          correct: h.result === 'correct' ? true : (h.result === 'wrong' ? false : null),
+          at: h.at || null,
+          durationMs: (typeof h.durationMs === 'number' ? h.durationMs : null),
+          mode: h.mode || null,
+          sessionId: h.sessionId || null,
+        }, qid, i+1));
+        sortAttempts(list);
+        list.forEach((a,i)=>{ a.n = i+1; });
+        if (list.length) out.attemptsByQid[qid] = list;
+      }
+    }
+
+    // migrate answers (last summary) -> synthetic attempt if no attempts at all
+    for (const [qid, a] of Object.entries(out.answers)) {
+      if (!a || typeof a !== 'object') continue;
+      const list = Array.isArray(out.attemptsByQid[qid]) ? out.attemptsByQid[qid] : [];
+      if (list.length === 0) {
+        out.attemptsByQid[qid] = [normalizeAttempt({
+          qid, n:1, choice: a.choice ?? null,
+          correct: (a.correct === true || a.correct === false) ? a.correct : null,
+          at: a.at || null, durationMs: null, mode: null, sessionId: null,
+        }, qid, 1)];
+      } else {
+        // ensure last summary is present (do not overwrite history; append only if newer than last and different)
+        const last = list[list.length - 1];
+        const aAt = Date.parse(a.at || 0) || 0;
+        const lAt = Date.parse(last.at || 0) || 0;
+        const same = String(last.choice ?? '') === String(a.choice ?? '') && last.correct === a.correct;
+        if (a.at && aAt > lAt && !same) {
+          list.push(normalizeAttempt({ qid, n:list.length+1, choice:a.choice ?? null, correct: a.correct, at:a.at, durationMs:null, mode:null, sessionId:null }, qid, list.length+1));
+          sortAttempts(list); list.forEach((x,i)=>{ x.n=i+1; });
+          out.attemptsByQid[qid] = list;
+        }
+      }
+    }
+
+    // ensure any wrong attempt marks mistake (migration rule)
+    for (const [qid, arr] of Object.entries(out.attemptsByQid)) {
+      const list = Array.isArray(arr) ? arr : [];
+      if (list.some(x => x.correct === false)) {
+        const m = out.mistakes[qid] || { qid, inMistakes:false, reasons:{wrong:false,unsure:false,manual:false}, addedAt:null, lastAt:null };
+        m.reasons = m.reasons || {wrong:false,unsure:false,manual:false};
+        m.reasons.wrong = true;
+        m.inMistakes = true;
+        if (!m.addedAt) m.addedAt = (list.find(x=>x.correct===false)?.at) || list[0]?.at || null;
+        m.lastAt = list[list.length-1]?.at || m.lastAt || null;
+        out.mistakes[qid] = m;
+      } else if (list.length) {
+        const m = out.mistakes[qid];
+        if (m) m.lastAt = list[list.length-1]?.at || m.lastAt || null;
+      }
+    }
+
+    // normalize mistakes objects
+    for (const [qid, m] of Object.entries(out.mistakes)) {
+      if (!m || typeof m !== 'object') { delete out.mistakes[qid]; continue; }
+      m.qid = qid;
+      m.reasons = m.reasons || {wrong:false,unsure:false,manual:false};
+      m.reasons.wrong = !!m.reasons.wrong;
+      m.reasons.unsure = !!m.reasons.unsure;
+      m.reasons.manual = !!m.reasons.manual;
+      m.inMistakes = !!m.inMistakes;
+      if (!m.inMistakes && (m.reasons.wrong || m.reasons.unsure || m.reasons.manual)) m.inMistakes = true; // safety
+      if (m.inMistakes && !m.addedAt) m.addedAt = m.lastAt || nowIso();
+    }
+
+    out.version = Math.max(Number(out.version || 1), 3);
+    return out;
+  }
+
+  function mergeAttemptLists(aList, bList, qid) {
+    const map = new Map();
+    for (const src of [aList || [], bList || []]) {
+      for (const raw of src) {
+        const a = normalizeAttempt(raw, qid, 0);
+        const key = `${a.at||''}|${a.choice||''}|${a.correct}|${a.mode||''}|${a.sessionId||''}|${a.durationMs ?? ''}|${a.n||''}`;
+        if (!map.has(key)) map.set(key, a);
+      }
+    }
+    const merged = sortAttempts(Array.from(map.values()));
+    merged.forEach((a,i)=>{ a.n = i+1; a.qid = qid; });
+    return merged;
+  }
+
+  function markMistake(qid, reason) {
+    const m = ensureMistake(qid);
+    m.inMistakes = true;
+    if (!m.addedAt) m.addedAt = nowIso();
+    if (reason === 'wrong') m.reasons.wrong = true;
+    if (reason === 'unsure') m.reasons.unsure = true;
+    if (reason === 'manual') m.reasons.manual = true;
+    m.lastAt = nowIso();
+    return m;
+  }
+
+  function unmarkMistakeReason(qid, reason) {
+    const m = ensureMistake(qid);
+    if (reason && m.reasons) m.reasons[reason] = false;
+    m.inMistakes = !!(m.reasons.wrong || m.reasons.unsure || m.reasons.manual);
+    m.lastAt = nowIso();
+    return m;
+  }
+
+  function removeFromMistakes(qid) {
+    const m = ensureMistake(qid);
+    m.inMistakes = false;
+    m.reasons = { wrong:false, unsure:false, manual:false };
+    m.lastAt = nowIso();
+    return m;
+  }
+
+  function recordAttempt(q, choice, meta={}) {
+    const qid = q._id;
+    const list = ensureAttempts(qid);
+    const graded = !!q._hasAnswer;
+    const isCorrect = graded ? (choice === q.correct_answer) : null;
+    const attempt = normalizeAttempt({
+      qid,
+      n: list.length + 1,
+      testKey: testKey(q),
+      questionNumber: q.question_number ?? null,
+      choice,
+      correct: isCorrect,
+      at: nowIso(),
+      durationMs: (typeof meta.durationMs === 'number' ? meta.durationMs : null),
+      mode: meta.mode || state.mode || null,
+      sessionId: meta.sessionId || (state.session && state.session.id) || null,
+    }, qid, list.length + 1);
+    list.push(attempt);
+    sortAttempts(list);
+    list.forEach((a,i)=>{ a.n = i+1; });
+
+    // keep answers map as last-attempt summary for compat
+    state.answers[qid] = {
+      choice,
+      correct: isCorrect,
+      graded,
+      revealed: true,
+      at: attempt.at,
+      attempt: attempt.n,
+    };
+
+    if (isCorrect === false) {
+      const m = markMistake(qid, 'wrong');
+      m.lastAt = attempt.at;
+    } else {
+      const m = ensureMistake(qid);
+      m.lastAt = attempt.at;
+      // keep inMistakes/reasons as-is (no auto removal)
+    }
+    return attempt;
+  }
+
+  function reviewReasonLabels(r) {
+    const m = r && r.reasons ? r : ensureMistake(r?.qid);
+    if (!m) return [];
+    const out = [];
+    if (m.reasons?.wrong) out.push('غلط');
+    if (m.reasons?.unsure) out.push('مو متأكد');
+    if (m.reasons?.manual) out.push('علّمته للمراجعة');
+    return out;
+  }
+
+  function isMasteredSuggestion(qid) { // disabled (no auto-remove suggestions)
+    return false;
+  }
+
+  // ---------- Storage ----------
+  function loadLocalProgress() {
+    try {
+      const raw = localStorage.getItem('qudurat_progress_v1') || localStorage.getItem('qudurat_progress_backup');
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch { return null; }
+  }
+  function saveLocalProgress() {
+    const payload = buildProgressPayload();
+    try { localStorage.setItem('qudurat_progress_v1', JSON.stringify(payload)); } catch (e) { console.warn('localStorage save failed', e); }
+    try { localStorage.setItem('qudurat_progress_backup', JSON.stringify(payload)); } catch {}
+    state.lastSavedAt = new Date();
+    const t = state.lastSavedAt.toLocaleTimeString('ar-SA');
+    els.saveStatus.textContent = 'تم الحفظ على هذا الجهاز ' + t;
+    // also try server save (best effort, only when online)
+    if (navigator.onLine) {
+      fetch('/api/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then(r => {
+        if (r && r.ok) els.saveStatus.textContent = 'تم الحفظ (جهاز + سيرفر) ' + t;
+      }).catch(() => {});
+    }
+  }
+  function buildProgressPayload() {
+    // build answers summary from attempts (compat)
+    const answers = { ...(state.answers || {}) };
+    for (const [qid, arr] of Object.entries(state.attemptsByQid || {})) {
+      if (!Array.isArray(arr) || !arr.length) continue;
+      const last = arr[arr.length - 1];
+      answers[qid] = {
+        choice: last.choice ?? null,
+        correct: (last.correct === true || last.correct === false) ? last.correct : null,
+        graded: (last.correct === true || last.correct === false),
+        revealed: true,
+        at: last.at || null,
+        attempt: last.n || arr.length,
+      };
+    }
+    return {
+      version: 3,
+      updated_at: nowIso(),
+      last_position: state.session ? {
+        mode: state.mode,
+        testKey: state.selectedTestKey,
+        questionId: state.questions[state.index]?._id || null,
+        index: state.index,
+        questionIds: state.questions.map(q => q._id),
+      } : (migrateProgressData(loadLocalProgress())?.last_position || null),
+      answers,
+      mistakes: state.mistakes || {},
+      attemptsByQid: state.attemptsByQid || {},
+      // keep legacy key for backward compat (not used as source of truth)
+      reviews: state.reviews || {},
+      tts: { voice: state.tts.edgeVoice, rate: state.tts.rate, playbackRate: state.tts.playbackRate, auto: state.tts.auto, mode: state.tts.mode }
+    };
+  }
+  async function loadServerProgress() {
+    try {
+      const res = await fetch('/api/progress', { cache: 'no-store' });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (_) { return null; }
+  }
+
+  function mergeProgress(localRaw, serverRaw) {
+    const local = migrateProgressData(localRaw);
+    const server = migrateProgressData(serverRaw);
+    if (!local && !server) return null;
+    if (!local) return server;
+    if (!server) return local;
+    const lt = Date.parse(local.updated_at || 0) || 0;
+    const st = Date.parse(server.updated_at || 0) || 0;
+    const base = st >= lt ? server : local;
+    const other = st >= lt ? local : server;
+
+    // answers summary (last by at)
+    const answers = { ...(other.answers || {}), ...(base.answers || {}) };
+    for (const k of Object.keys(other.answers || {})) {
+      const a = (other.answers || {})[k];
+      const b = (base.answers || {})[k];
+      if (a && b) answers[k] = (Date.parse(a.at||0) >= Date.parse(b.at||0)) ? a : b;
+      else answers[k] = a || b;
+    }
+
+    // merge attempts (union, never delete)
+    const attemptsByQid = {};
+    const qids = new Set([...Object.keys(other.attemptsByQid||{}), ...Object.keys(base.attemptsByQid||{})]);
+    for (const qid of qids) {
+      attemptsByQid[qid] = mergeAttemptLists((base.attemptsByQid||{})[qid], (other.attemptsByQid||{})[qid], qid);
+      if (attemptsByQid[qid].length) {
+        const last = attemptsByQid[qid][attemptsByQid[qid].length-1];
+        answers[qid] = { choice:last.choice ?? null, correct: (last.correct===true||last.correct===false)?last.correct:null, graded:(last.correct===true||last.correct===false), revealed:true, at:last.at||null, attempt:last.n };
+      }
+    }
+
+    // merge mistakes (union; never lose inMistakes; never auto-remove)
+    const mistakes = { ...(other.mistakes || {}), ...(base.mistakes || {}) };
+    const mids = new Set([...Object.keys(other.mistakes||{}), ...Object.keys(base.mistakes||{})]);
+    for (const qid of mids) {
+      const a = (other.mistakes || {})[qid] || {};
+      const b = (base.mistakes || {})[qid] || {};
+      const reasons = {
+        wrong: !!((a.reasons||{}).wrong || (b.reasons||{}).wrong),
+        unsure: !!((a.reasons||{}).unsure || (b.reasons||{}).unsure),
+        manual: !!((a.reasons||{}).manual || (b.reasons||{}).manual),
+      };
+      const inMistakes = !!(a.inMistakes || b.inMistakes || reasons.wrong || reasons.unsure || reasons.manual);
+      const lastAt = (Date.parse(a.lastAt||0) >= Date.parse(b.lastAt||0)) ? (a.lastAt || b.lastAt || null) : (b.lastAt || a.lastAt || null);
+      const addedAt = (a.addedAt && b.addedAt) ? ((Date.parse(a.addedAt)<=Date.parse(b.addedAt))?a.addedAt:b.addedAt) : (a.addedAt || b.addedAt || null);
+      mistakes[qid] = { qid, inMistakes, reasons, addedAt: inMistakes ? (addedAt || lastAt) : (addedAt || null), lastAt };
+    }
+
+    // if attempts show wrong but mistake missing, keep it in mistakes
+    for (const [qid, arr] of Object.entries(attemptsByQid)) {
+      if (arr.some(x => x.correct === false)) {
+        const m = mistakes[qid] || { qid, inMistakes:true, reasons:{wrong:true,unsure:false,manual:false}, addedAt:null, lastAt:null };
+        m.reasons = m.reasons || {wrong:false,unsure:false,manual:false};
+        m.reasons.wrong = true; m.inMistakes = true;
+        m.lastAt = arr[arr.length-1]?.at || m.lastAt || null;
+        if (!m.addedAt) m.addedAt = (arr.find(x=>x.correct===false)?.at) || m.lastAt;
+        mistakes[qid] = m;
+      }
+    }
+
+    return {
+      ...base,
+      version: Math.max(Number(base.version||1), Number(other.version||1), 3),
+      updated_at: (st >= lt ? (base.updated_at || other.updated_at) : (other.updated_at || base.updated_at)) || nowIso(),
+      answers,
+      attemptsByQid,
+      mistakes,
+      reviews: { ...(other.reviews||{}), ...(base.reviews||{}) }, // legacy preserved
+    };
+  }
+
+  function persistPosition() {
+    saveLocalProgress();
+  }
+
+  function stopTimer() {
+    if (state.timerId) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
+  }
+
+  function startTimer() {
+    stopTimer();
+    els.timer.classList.remove('hidden', 'danger');
+    updateTimerUI();
+    state.timerId = setInterval(() => {
+      if (!state.session || state.mode !== 'test') return;
+      state.session.remainingSec -= 1;
+      if (state.session.remainingSec <= 0) {
+        state.session.remainingSec = 0;
+        updateTimerUI();
+        finishSession('انتهى الوقت.');
+        return;
+      }
+      updateTimerUI();
+      // save every 10 seconds
+      if (state.session.remainingSec % 10 === 0) saveLocalProgress();
+    }, 1000);
+  }
+
+  function updateTimerUI() {
+    if (!state.session || state.mode !== 'test') {
+      els.timer.classList.add('hidden');
+      return;
+    }
+    els.timer.classList.remove('hidden');
+    els.timer.textContent = fmtTime(state.session.remainingSec);
+    els.timer.classList.toggle('danger', state.session.remainingSec <= 30);
+  }
+
+  function currentQuestion() {
+    return state.questions[state.index] || null;
+  }
+
+  // ---------- Render question ----------
+  function renderQuestion() {
+    const q = currentQuestion();
+    if (!q) { showEmpty(); return; }
+    state._qShownAt = Date.now();
+
+    const total = state.questions.length;
+    const pos = state.index + 1;
+    els.qCounter.textContent = `${pos} / ${total}`;
+    els.progressBar.style.width = `${Math.round((pos / total) * 100)}%`;
+    els.qTestModel.textContent = testLabel(q);
+    els.qType.textContent = q.type || 'غير مصنف';
+    els.qNoAnswerBadge.classList.toggle('hidden', !!q._hasAnswer);
+    els.questionText.textContent = q.question || '(سؤال بدون نص)';
+
+    if (q.passage) {
+      els.passageBox.classList.remove('hidden');
+      els.passageBox.innerHTML = '<span class="passage-label">القطعة:</span>' + esc(q.passage);
+    } else {
+      els.passageBox.classList.add('hidden');
+      els.passageBox.innerHTML = '';
+    }
+    if (els.speakPassageBtn) {
+      els.speakPassageBtn.classList.toggle('hidden', !q.passage);
+    }
+
+    renderOptions(q);
+    renderFeedback(q);
+    renderReviewControls(q);
+    updateNavButtons();
+    updateTimerUI();
+  }
+
+  function renderReviewControls(q) {
+    const m = state.mistakes[q._id];
+    const inMistakes = !!(m && m.inMistakes);
+    const labels = reviewReasonLabels(m || { reasons:{} });
+    const stats = getAttemptStats(q._id);
+    if (els.reviewBadge) {
+      if (inMistakes) {
+        const parts = [];
+        parts.push('في منطقة الأخطاء' + (labels.length ? ': ' + labels.join('، ') : ''));
+        if (stats.total) parts.push(`محاولات ${stats.total}`);
+        if (stats.wrong) parts.push(`غلط ${stats.wrong}`);
+        if (stats.correct) parts.push(`صح ${stats.correct}`);
+        els.reviewBadge.textContent = parts.join(' · ');
+        els.reviewBadge.classList.remove('hidden');
+        els.reviewBadge.classList.remove('mastered');
+      } else {
+        els.reviewBadge.textContent = '';
+        els.reviewBadge.classList.add('hidden');
+        els.reviewBadge.classList.remove('mastered');
+      }
+    }
+    if (els.removeReviewBtn) {
+      els.removeReviewBtn.classList.toggle('hidden', !inMistakes);
+      els.removeReviewBtn.textContent = 'شيله من الأخطاء';
+    }
+    if (els.unsureBtn) {
+      els.unsureBtn.classList.toggle('active', !!(m && m.reasons && m.reasons.unsure));
+    }
+    if (els.markReviewBtn) {
+      els.markReviewBtn.classList.toggle('active', !!(m && m.reasons && m.reasons.manual));
+    }
+  }
+
+  function renderOptions(q) {
+    const a = state.answers[q._id];
+    const chosen = a ? a.choice : null;
+    const showResult = shouldShowResult(q);
+
+    els.optionsList.innerHTML = '';
+    if (!q.options.length) {
+      const div = document.createElement('div');
+      div.className = 'muted';
+      div.textContent = 'لا توجد خيارات مستخرجة لهذا السؤال.';
+      els.optionsList.appendChild(div);
+      return;
+    }
+
+    q.options.forEach((opt, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'option-btn';
+      btn.dataset.label = opt.label;
+
+      const isChosen = chosen === opt.label;
+      const isCorrect = q._hasAnswer && opt.label === q.correct_answer;
+      const isWrongChosen = showResult && isChosen && q._hasAnswer && chosen !== q.correct_answer;
+
+      if (isChosen) btn.classList.add('selected');
+      if (showResult && isCorrect) btn.classList.add('correct');
+      if (isWrongChosen) btn.classList.add('wrong');
+      if (showResult && q._hasAnswer && !isCorrect && !isWrongChosen) btn.classList.add('dim');
+      // allow multiple attempts in learn/flash; lock only finished test
+      if (state.mode === 'test' && state.session?.finished) btn.disabled = true;
+
+      btn.innerHTML = `
+        <span class="option-key">${esc(opt.label || (i+1))}</span>
+        <span class="option-text">${esc(opt.text)}</span>
+      `;
+      btn.addEventListener('click', () => onChoose(opt.label));
+      els.optionsList.appendChild(btn);
+    });
+  }
+
+  function shouldShowResult(q) {
+    const a = state.answers[q._id];
+    if (!a || a.choice == null) return false;
+    if (state.mode === 'learn') return true;
+    if (state.mode === 'flash') return !!a.revealed;
+    if (state.mode === 'test') return !!state.session?.finished;
+    return false;
+  }
+
+  function renderFeedback(q) {
+    const a = state.answers[q._id];
+    els.feedbackBox.className = 'feedback hidden';
+    els.feedbackBox.innerHTML = '';
+
+    // Flash mode: show reveal button logic
+    els.revealBtn.classList.toggle('hidden', state.mode !== 'flash');
+    if (state.mode === 'flash') {
+      const revealed = a && a.revealed;
+      els.revealBtn.textContent = revealed ? 'إخفاء الجواب' : 'أظهر الجواب';
+      if (!revealed) return;
+      if (!q._hasAnswer) {
+        showFeedback('neutral', '<strong>لا توجد إجابة مؤكدة</strong> لهذا السؤال في المصدر. راجعه يدويًا عند توفر الإجابة.');
+      } else {
+        showFeedback('neutral', `<strong>الإجابة الصحيحة:</strong> ${esc(q.correct_answer)}${q.correct_evidence ? ` <span class="muted">(${esc(q.correct_evidence)})</span>` : ''}`);
+      }
+      return;
+    }
+
+    if (!a || a.choice == null) {
+      if (!q._hasAnswer) {
+        showFeedback('neutral', '<strong>تنبيه:</strong> هذا السؤال بدون إجابة صحيحة مؤكدة. يمكنك مذاكرته، لكن لن يتم تصحيحه.');
+      }
+      return;
+    }
+
+    if (state.mode === 'test' && !state.session?.finished) {
+      showFeedback('neutral', `تم حفظ اختيارك: <strong>${esc(a.choice)}</strong>. النتيجة ستظهر عند إنهاء الاختبار.`);
+      return;
+    }
+
+    // learn mode or finished test
+    if (!q._hasAnswer) {
+      showFeedback('neutral', `<strong>تم حفظ اختيارك (${esc(a.choice)}).</strong> هذا السؤال بدون إجابة مؤكدة في المصدر، لذلك لا يوجد تصحيح.`);
+      return;
+    }
+
+    if (a.choice === q.correct_answer) {
+      showFeedback('good', `<strong>صحيح.</strong> إجابتك: ${esc(a.choice)}.`);
+    } else {
+      showFeedback('bad', `<strong>غير صحيح.</strong> إجابتك: ${esc(a.choice)} — الإجابة الصحيحة: <strong>${esc(q.correct_answer)}</strong>.`);
+    }
+  }
+
+  function showFeedback(kind, html) {
+    els.feedbackBox.className = `feedback ${kind}`;
+    els.feedbackBox.innerHTML = html;
+  }
+
+  function updateNavButtons() {
+    els.prevBtn.disabled = state.index <= 0;
+    const last = state.index >= state.questions.length - 1;
+    els.nextBtn.textContent = last ? (state.mode === 'test' && !state.session?.finished ? 'إنهاء وعرض النتيجة' : 'إنهاء') : 'التالي';
+  }
+
+  // ---------- TTS (edge-tts via server, fallback to browser) ----------
+  function initTTS() {
+    state.tts.supported = ('speechSynthesis' in window) && ('SpeechSynthesisUtterance' in window);
+    const savedAuto = localStorage.getItem('qudurat_auto_speak');
+    const savedVoice = localStorage.getItem('qudurat_tts_voice');
+    const savedRate = localStorage.getItem('qudurat_tts_playback_rate');
+    const savedMode = localStorage.getItem('qudurat_tts_mode');
+    state.tts.auto = savedAuto === '1';
+    if (savedVoice) state.tts.edgeVoice = savedVoice;
+    if (savedRate) {
+      const n = Number(savedRate);
+      if (Number.isFinite(n) && n >= 0.8 && n <= 2) state.tts.playbackRate = n;
+    }
+    if (savedMode) state.tts.mode = savedMode;
+    // single reusable Audio object
+    if (!state.tts.audio) state.tts.audio = new Audio();
+    state.tts.audio.preload = 'auto';
+    state.tts.audio.playbackRate = state.tts.playbackRate;
+
+    if (els.autoSpeakToggle) els.autoSpeakToggle.checked = state.tts.auto;
+    if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = (state.tts.mode === 'browser') ? 'browser' : state.tts.edgeVoice;
+    if (els.ttsRateRange) { els.ttsRateRange.value = String(state.tts.playbackRate); }
+    if (els.ttsRateLabel) { els.ttsRateLabel.textContent = state.tts.playbackRate.toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'') + 'x'; }
+
+    // browser voices (fallback)
+    if (state.tts.supported) {
+      const loadVoices = () => {
+        const voices = window.speechSynthesis.getVoices() || [];
+        state.tts.voices = voices;
+        state.tts.arabicVoices = voices.filter(v => /ar/i.test(v.lang) || /arabic/i.test(v.name));
+        state.tts.selected = state.tts.arabicVoices[0] || voices[0] || null;
+      };
+      loadVoices();
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    }
+
+    // probe edge-tts availability (only on local python server). Static/offline hosting uses browser audio only.
+    fetch('/api/tts-voices', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject(new Error('no api'))).then(info => {
+      state.tts.edgeAvailable = !!info.available;
+      if (!state.tts.edgeAvailable && state.tts.mode !== 'browser') {
+        state.tts.mode = 'browser';
+        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = 'browser';
+        setTtsStatus('وضع صوت المتصفح (بدون سيرفر صوت).');
+      } else {
+        setTtsStatus(state.tts.mode === 'browser' ? 'وضع صوت المتصفح.' : 'جاهز (edge-tts).');
+      }
+    }).catch(() => {
+      state.tts.edgeAvailable = false;
+      if (state.tts.mode !== 'browser') {
+        state.tts.mode = 'browser';
+        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = 'browser';
+      }
+      setTtsStatus(navigator.onLine ? 'وضع صوت المتصفح.' : 'بدون إنترنت: يعمل من الملفات المحفوظة على الجهاز.');
+    });
+
+    // stop on tab close/hide
+    window.addEventListener('beforeunload', () => { stopSpeak(); });
+    window.addEventListener('pagehide', () => { stopSpeak(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopSpeak(); });
+  }
+
+  function setTtsStatus(msg) { if (els.ttsVoiceStatus) els.ttsVoiceStatus.textContent = msg; }
+
+  function abortTtsFetches(opts = {}) {
+    if (state.tts.fetchController) {
+      try { state.tts.fetchController.abort(); } catch {}
+      state.tts.fetchController = null;
+    }
+    // abort prefetch fetches too on navigation/new playback
+    if (opts.abortPrefetch !== false) {
+      for (const [, ctrl] of state.tts.prefetchControllers) {
+        try { ctrl.abort(); } catch {}
+      }
+      state.tts.prefetchControllers.clear();
+    }
+  }
+
+  function stopSpeak(opts = {}) {
+    // invalidate any in-flight playback request
+    state.tts.reqSeq++;
+    state.tts.isPlaying = false;
+    if (state.tts.autoSpeakTimer) { clearTimeout(state.tts.autoSpeakTimer); state.tts.autoSpeakTimer = null; }
+    abortTtsFetches({ abortPrefetch: opts.abortPrefetch !== false });
+    // stop single audio object
+    const a = state.tts.audio;
+    if (a) {
+      try { a.pause(); } catch {}
+      try { a.currentTime = 0; } catch {}
+      // detach src to fully stop network/decoding on some browsers
+      try { a.removeAttribute('src'); a.load(); } catch {}
+    }
+    if (state.tts.supported) try { window.speechSynthesis.cancel(); } catch {}
+    if (!opts.silent) setTtsStatus('متوقف.');
+  }
+
+  function speakTextBrowser(text, seq) {
+    if (!state.tts.supported) { setTtsStatus('لا يوجد صوت متصفح متاح.'); return; }
+    const t = String(text || '').trim();
+    if (!t) return;
+    const u = new SpeechSynthesisUtterance(t);
+    if (state.tts.selected) u.voice = state.tts.selected;
+    u.lang = (state.tts.selected && /ar/i.test(state.tts.selected.lang)) ? state.tts.selected.lang : (state.tts.arabicVoices[0]?.lang || 'ar-SA');
+    u.rate = Math.min(2, Math.max(0.8, state.tts.playbackRate));
+    u.pitch = 1;
+    u.onend = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('انتهت القراءة.'); } };
+    u.onerror = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; } };
+    state.tts.isPlaying = true;
+    window.speechSynthesis.speak(u);
+  }
+
+  async function fetchTtsUrl(text, signal) {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice: state.tts.edgeVoice, rate: '+0%' }),
+      signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.url) throw new Error(data.error || 'فشل توليد الصوت');
+    return data; // {ok,url,cached}
+  }
+
+  async function speakText(text, opts = {}) {
+    const t = String(text || '').trim();
+    if (!t) return;
+    const qid = opts.qid || (currentQuestion()?._id || null);
+    // stop previous (also bumps seq) then create a new seq for this request
+    // keepPrefetch: don't kill background prefetch when just starting a new playback
+    stopSpeak({ silent: true, abortPrefetch: !!opts.abortPrefetch });
+    const seq = ++state.tts.reqSeq;
+    state.tts.lastText = t;
+    state.tts.lastQid = qid;
+    state.tts.isPlaying = false;
+
+    // browser mode or no edge
+    if (state.tts.mode === 'browser' || !state.tts.edgeAvailable) {
+      setTtsStatus(state.tts.edgeAvailable ? 'قراءة بصوت المتصفح.' : 'قراءة بصوت المتصفح (edge-tts غير متوفر).');
+      speakTextBrowser(t, seq);
+      return;
+    }
+
+    setTtsStatus('جارٍ تجهيز الصوت...');
+    const ctrl = new AbortController();
+    state.tts.fetchController = ctrl;
+    try {
+      const data = await fetchTtsUrl(t, ctrl.signal);
+      if (seq !== state.tts.reqSeq) return; // moved on
+      // ensure still same context
+      if (qid && currentQuestion() && currentQuestion()._id !== qid) return;
+      const a = state.tts.audio || new Audio();
+      state.tts.audio = a;
+      a.pause();
+      try { a.currentTime = 0; } catch {}
+      a.src = data.url;
+      a.playbackRate = Math.min(2, Math.max(0.8, state.tts.playbackRate));
+      state.tts.isPlaying = true;
+      setTtsStatus(data.cached ? 'تشغيل (من الملف المحفوظ).' : 'تشغيل (تم توليده وحفظه).');
+      a.onended = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('انتهت القراءة.'); } };
+      a.onerror = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('تعذر تشغيل الصوت.'); } };
+      await a.play();
+      // after starting playback, prefetch next questions in background
+      if (seq === state.tts.reqSeq) prefetchUpcoming();
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      if (seq !== state.tts.reqSeq) return;
+      console.warn('edge-tts failed, fallback to browser', e);
+      setTtsStatus('تعذر edge-tts، تم التحويل لصوت المتصفح.');
+      state.tts.mode = 'browser';
+      if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = 'browser';
+      localStorage.setItem('qudurat_tts_mode', 'browser');
+      speakTextBrowser(t, seq);
+    } finally {
+      if (state.tts.fetchController === ctrl) state.tts.fetchController = null;
+    }
+  }
+
+  function questionToSpeechText(q, includePassage=false) {
+    if (!q) return '';
+    const parts = [];
+    if (includePassage && q.passage) parts.push('القطعة: ' + q.passage);
+    parts.push('السؤال: ' + (q.question || ''));
+    if (q.options && q.options.length) {
+      const labels = { 'أ':'ألف','ب':'باء','ج':'جيم','د':'دال','هـ':'هاء' };
+      for (const o of q.options) {
+        const lab = labels[o.label] || o.label || '';
+        parts.push(`الخيار ${lab}: ${o.text}`);
+      }
+    }
+    return parts.join('، '); // no long gaps
+  }
+
+  function speakCurrentQuestion(includePassage=false) {
+    const q = currentQuestion();
+    if (!q) return;
+    const text = questionToSpeechText(q, includePassage);
+    speakText(text, { qid: q._id });
+  }
+
+  function maybeAutoSpeak() {
+    if (!state.tts.auto) { prefetchUpcoming(); return; }
+    if (state.tts.autoSpeakTimer) { clearTimeout(state.tts.autoSpeakTimer); state.tts.autoSpeakTimer = null; }
+    // small delay so render settles
+    state.tts.autoSpeakTimer = setTimeout(() => {
+      state.tts.autoSpeakTimer = null;
+      speakCurrentQuestion(false);
+    }, 120);
+  }
+
+  async function prefetchQuestion(q) {
+    if (!q || !state.tts.edgeAvailable || state.tts.mode === 'browser') return;
+    const text = questionToSpeechText(q, false);
+    if (!text) return;
+    // don't prefetch if same as currently loading main request
+    if (state.tts.prefetchControllers.has(q._id)) return;
+    const ctrl = new AbortController();
+    state.tts.prefetchControllers.set(q._id, ctrl);
+    try {
+      await fetchTtsUrl(text, ctrl.signal); // server will reuse file if exists
+    } catch (e) {
+      // ignore abort/errors
+    } finally {
+      const cur = state.tts.prefetchControllers.get(q._id);
+      if (cur === ctrl) state.tts.prefetchControllers.delete(q._id);
+    }
+  }
+
+  function prefetchUpcoming() {
+    // disabled: avoid background audio work unless explicitly requested
+    return;
+  }
+
+  function toggleSpeakCurrent() {
+    // S shortcut: stop/start
+    if (state.tts.isPlaying || (state.tts.supported && window.speechSynthesis && window.speechSynthesis.speaking)) {
+      stopSpeak();
+    } else {
+      speakCurrentQuestion(false);
+    }
+  }
+
+  // ---------- Session ----------
+  function startSession(mode, questions, startIndex = 0) {
+    stopSpeak();
+    stopTimer();
+    hideReviewPage();
+    state.mode = mode;
+    state.questions = questions.slice();
+    state.index = Math.min(Math.max(0, startIndex), Math.max(0, state.questions.length - 1));
+    state.session = {
+      id: newSessionId(),
+      mode,
+      questionIds: state.questions.map(q => q._id),
+      index: state.index,
+      startedAt: nowIso(),
+      finished: false,
+      durationSec: mode === 'test' ? Math.max(60, state.questions.length * 45) : null,
+      remainingSec: mode === 'test' ? Math.max(60, state.questions.length * 45) : null,
+    };
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    els.emptyState.classList.add('hidden');
+    els.resultView.classList.add('hidden');
+    els.questionView.classList.remove('hidden');
+    if (mode === 'test') startTimer();
+    renderQuestion();
+    persistPosition();
+    maybeAutoSpeak();
+    if (!state.tts.auto) prefetchUpcoming();
+  }
+
+
+  function downloadProgressBackup() {
+    const payload = buildProgressPayload();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    const ts = new Date().toISOString().replace(/[:.]/g,'-');
+    a.href = URL.createObjectURL(blob);
+    a.download = `qudurat-progress-${ts}.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  }
+
+  function applyProgressToState(merged) {
+    if (!merged) return;
+    state.answers = merged.answers || {};
+    state.reviews = merged.reviews || {};
+    state.mistakes = merged.mistakes || {};
+    state.attemptsByQid = merged.attemptsByQid || {};
+    if (merged.tts) {
+      if (merged.tts.voice) state.tts.edgeVoice = merged.tts.voice;
+      if (merged.tts.rate) state.tts.rate = merged.tts.rate;
+      if (typeof merged.tts.playbackRate === 'number') state.tts.playbackRate = merged.tts.playbackRate;
+      if (typeof merged.tts.auto === 'boolean') state.tts.auto = merged.tts.auto;
+      if (merged.tts.mode) state.tts.mode = merged.tts.mode;
+    }
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    // Works on https or localhost. (file:// won't work, but we also support local python server.)
+    const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    if (location.protocol !== 'https:' && !isLocalhost) return;
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+        console.log('SW registered', reg.scope);
+      }).catch((e) => console.warn('SW register failed', e));
+    });
+  }
+  // ---------- Review page ----------
+  function getReviewEntries() {
+    const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+    const entries = [];
+    for (const [qid, r] of Object.entries(state.reviews || {})) {
+      if (!r || !r.inReview) continue;
+      const q = byId.get(qid);
+      if (!q) continue; // question removed from bank; keep in storage but don't show
+      entries.push({ q, r });
+    }
+    // sort by lastAt desc
+    entries.sort((a,b) => (Date.parse(b.r.lastAt||b.r.addedAt||0)||0) - (Date.parse(a.r.lastAt||a.r.addedAt||0)||0));
+    return entries;
+  }
+
+  function showReviewPage() {
+    stopTimer(); stopSpeak();
+    els.questionView.classList.add('hidden');
+    els.resultView.classList.add('hidden');
+    els.emptyState.classList.add('hidden');
+    els.reviewPanel.style.display = '';
+    els.pageTitle.textContent = 'منطقة الأخطاء';
+    els.pageSubtitle.textContent = 'أي سؤال غلطت فيه أو علّمته يدخل هنا. المحاولات محفوظة ولا يُحذف شيء تلقائيًا.';
+    renderReviewPage();
+  }
+
+  function hideReviewPage() {
+    els.reviewPanel.style.display = 'none';
+  }
+
+  function renderReviewPage() {
+    if (!els.reviewPanel) return;
+    const entries = getMistakeEntries(); // {q,m,stats}
+    const wrong = entries.filter(e=>e.m.reasons?.wrong).length;
+    const unsure = entries.filter(e=>e.m.reasons?.unsure).length;
+    const manual = entries.filter(e=>e.m.reasons?.manual).length;
+    const anyWrong = entries.filter(e=>e.stats.wrong > 0).length;
+    if (els.reviewStats) {
+      els.reviewStats.innerHTML = `
+        <div class="rstat"><span class="num">${entries.length}</span><span class="lbl">الكل</span></div>
+        <div class="rstat"><span class="num">${wrong}</span><span class="lbl">سبب: غلط</span></div>
+        <div class="rstat"><span class="num">${unsure}</span><span class="lbl">مو متأكد</span></div>
+        <div class="rstat"><span class="num">${manual}</span><span class="lbl">علّمته</span></div>
+        <div class="rstat"><span class="num">${anyWrong}</span><span class="lbl">غلط بأي محاولة</span></div>`;
+    }
+    if (els.reviewCountInfo) els.reviewCountInfo.textContent = `${entries.length} سؤال`;
+
+    const tests = Array.from(new Map(entries.map(e => [testKey(e.q), testLabel(e.q)])).entries()).sort((a,b)=>a[1].localeCompare(b[1],'ar'));
+    const types = Array.from(new Set(entries.map(e => e.q.type || 'غير مصنف'))).sort((a,b)=>a.localeCompare(b,'ar'));
+    if (els.reviewFilterTest) {
+      const cur = els.reviewFilterTest.value || 'all';
+      els.reviewFilterTest.innerHTML = '<option value="all">كل الاختبارات</option>' + tests.map(([k,l])=>`<option value="${esc(k)}">${esc(l)}</option>`).join('');
+      if (Array.from(els.reviewFilterTest.options).some(o=>o.value===cur)) els.reviewFilterTest.value = cur;
+    }
+    if (els.reviewFilterType) {
+      const cur = els.reviewFilterType.value || 'all';
+      els.reviewFilterType.innerHTML = '<option value="all">الكل</option>' + types.map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('');
+      if (Array.from(els.reviewFilterType.options).some(o=>o.value===cur)) els.reviewFilterType.value = cur;
+    }
+
+    const filtered = filterMistakeEntries(entries);
+
+    // keep selection only for visible items? no, keep global; but "select all filtered" acts on filtered.
+    if (els.startReviewSessionBtn) els.startReviewSessionBtn.disabled = filtered.length === 0;
+
+    if (!filtered.length) {
+      els.reviewList.innerHTML = '<div class="muted">لا توجد أسئلة مطابقة للفلتر.</div>';
+      return;
+    }
+
+    els.reviewList.innerHTML = filtered.map(({q,m,stats}) => {
+      const labels = reviewReasonLabels(m);
+      const why = labels.join('، ') || '—';
+      const checked = !!state.selectedMistakeIds[q._id];
+      const seq = resultSeq(stats.list || getQuestionAttempts(q._id), 12);
+      const last = stats.last;
+      const lastRes = last ? (last.correct === true ? 'صح' : (last.correct === false ? 'غلط' : 'غير مُصحح')) : '—';
+      return `
+        <div class="q-list-item review-item" data-qid="${esc(q._id)}">
+          <div class="qli-top">
+            <label class="mistake-check"><input type="checkbox" data-select-qid="${esc(q._id)}" ${checked ? 'checked' : ''}> <span>حدد</span></label>
+            <span class="qli-num">${esc(testLabel(q))} — سؤال ${esc(q.question_number ?? '؟')}</span>
+            <span class="qli-type">${esc(q.type || 'غير مصنف')}</span>
+          </div>
+          <div class="qli-text">${esc(q.question || '')}</div>
+          <div class="qli-status">
+            <span class="status-bad">سبب: ${esc(why)}</span>
+            <span class="muted tiny">محاولات ${stats.total} · صح ${stats.correct} · غلط ${stats.wrong}</span>
+            <span class="muted tiny">آخر نتيجة: ${esc(lastRes)}</span>
+          </div>
+          <div class="attempt-seq" title="سلسلة النتائج (من الأقدم للأحدث)">${esc(seq || '—')}</div>
+          <div class="attempt-meta muted tiny">أول محاولة: ${esc(fmtDt(stats.first?.at))} · آخر محاولة: ${esc(fmtDt(stats.last?.at))} · آخر مرة: ${esc(fmtDt(m.lastAt || stats.lastAt))}</div>
+          <div class="review-item-actions">
+            <button class="btn ghost small-btn" data-action="open" data-qid="${esc(q._id)}">افتح</button>
+            <button class="btn ghost small-btn" data-action="history" data-qid="${esc(q._id)}">سجل المحاولات</button>
+            <button class="btn ghost small-btn danger-ghost" data-action="remove" data-qid="${esc(q._id)}">شيله من الأخطاء</button>
+          </div>
+          <div class="attempt-history hidden" id="hist-${esc(q._id)}"></div>
+        </div>`;
+    }).join('');
+
+    els.reviewList.querySelectorAll('[data-action="open"]').forEach(btn => {
+      btn.addEventListener('click', () => openQuestionById(btn.getAttribute('data-qid')));
+    });
+    els.reviewList.querySelectorAll('[data-action="remove"]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const qid = btn.getAttribute('data-qid');
+        removeFromMistakes(qid);
+        delete state.selectedMistakeIds[qid];
+        persistPosition();
+        renderReviewPage();
+        renderQuestionList();
+        const cur = currentQuestion(); if (cur && cur._id === qid) renderReviewControls(cur);
+      });
+    });
+    els.reviewList.querySelectorAll('[data-action="history"]').forEach(btn => {
+      btn.addEventListener('click', () => toggleAttemptHistory(btn.getAttribute('data-qid')));
+    });
+    els.reviewList.querySelectorAll('[data-select-qid]').forEach(cb => {
+      cb.addEventListener('change', () => {
+        const qid = cb.getAttribute('data-select-qid');
+        if (cb.checked) state.selectedMistakeIds[qid] = true;
+        else delete state.selectedMistakeIds[qid];
+      });
+    });
+  }
+
+  function getMistakeEntries() {
+    const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+    const entries = [];
+    for (const [qid, m] of Object.entries(state.mistakes || {})) {
+      if (!m || !m.inMistakes) continue;
+      const q = byId.get(qid);
+      if (!q) continue;
+      const list = getQuestionAttempts(qid);
+      const s = getAttemptStats(qid);
+      s.list = list;
+      entries.push({ q, m, stats: s });
+    }
+    entries.sort((a,b) => (Date.parse(b.m.lastAt||b.stats.lastAt||0)||0) - (Date.parse(a.m.lastAt||a.stats.lastAt||0)||0));
+    return entries;
+  }
+
+  function filterMistakeEntries(entries) {
+    const reasonF = els.reviewFilterReason?.value || 'all';
+    const testF = els.reviewFilterTest?.value || 'all';
+    const typeF = els.reviewFilterType?.value || 'all';
+    const wrongMin = els.reviewFilterWrongCount?.value || 'all';
+    const lastF = els.reviewFilterLastResult?.value || 'all';
+    return entries.filter(e => {
+      if (testF !== 'all' && testKey(e.q) !== testF) return false;
+      if (typeF !== 'all' && (e.q.type || 'غير مصنف') !== typeF) return false;
+      if (reasonF === 'wrong' && !e.m.reasons?.wrong) return false;
+      if (reasonF === 'unsure' && !e.m.reasons?.unsure) return false;
+      if (reasonF === 'manual' && !e.m.reasons?.manual) return false;
+      if (reasonF === 'any_error' && !(e.stats.wrong > 0)) return false;
+      if (wrongMin !== 'all' && e.stats.wrong < Number(wrongMin)) return false;
+      const last = e.stats.last;
+      if (lastF === 'wrong' && !(last && last.correct === false)) return false;
+      if (lastF === 'correct' && !(last && last.correct === true)) return false;
+      if (lastF === 'any_wrong' && !(e.stats.wrong > 0)) return false;
+      if (lastF === 'wrong_gt1' && !(e.stats.wrong > 1)) return false;
+      return true;
+    });
+  }
+
+  function toggleAttemptHistory(qid) {
+    const box = document.getElementById('hist-' + CSS.escape(qid));
+    if (!box) return;
+    if (!box.classList.contains('hidden')) { box.classList.add('hidden'); box.innerHTML=''; return; }
+    const list = getQuestionAttempts(qid);
+    if (!list.length) { box.innerHTML = '<div class="muted small">لا توجد محاولات مسجلة.</div>'; box.classList.remove('hidden'); return; }
+    box.innerHTML = `
+      <div class="attempt-history-inner">
+        <div class="attempt-history-title">سجل المحاولات (${list.length})</div>
+        <div class="attempt-history-list">
+          ${list.map(a => {
+            const res = a.correct === true ? '✓ صح' : (a.correct === false ? '✗ غلط' : '• غير مُصحح');
+            const cls = a.correct === true ? 'is-correct' : (a.correct === false ? 'is-wrong' : 'is-neutral');
+            const dur = (typeof a.durationMs === 'number') ? ` · ${Math.round(a.durationMs/1000)}ث` : '';
+            return `<div class="attempt-row ${cls}">
+              <span class="attempt-n">#${a.n}</span>
+              <span class="attempt-res">${res}</span>
+              <span class="attempt-choice">اختيارك: ${esc(a.choice ?? '—')}</span>
+              <span class="attempt-mode">${esc(modeLabel(a.mode))}</span>
+              <span class="attempt-date">${esc(fmtDt(a.at))}${dur}</span>
+              <span class="attempt-sid muted">جلسة: ${esc((a.sessionId||'—').slice(-8))}</span>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>`;
+    box.classList.remove('hidden');
+  }
+
+  function openQuestionById(qid) {
+    const q = state.allQuestions.find(x => x._id === qid);
+    if (!q) return;
+    const g = getGroups().find(x => x.key === testKey(q));
+    const qs = g ? g.questions : [q];
+    state.selectedTestKey = g ? g.key : testKey(q);
+    renderTestsList(); renderQuestionList();
+    const idx = qs.findIndex(x => x._id === qid);
+    hideReviewPage();
+    startSession('learn', qs, idx >= 0 ? idx : 0);
+  }
+
+  function startMistakesSessionFromSelection() {
+    const entries = getMistakeEntries();
+    const filtered = filterMistakeEntries(entries);
+    const selected = filtered.filter(e => state.selectedMistakeIds[e.q._id]);
+    let picked = selected.length ? selected : filtered;
+    if (!picked.length) { alert('ما فيه أسئلة مطابقة للفلتر.'); return; }
+    let qs = picked.map(e => e.q);
+    const order = els.reviewOrder?.value || 'normal';
+    if (order === 'random') {
+      qs = qs.slice().sort(() => Math.random() - 0.5);
+    }
+    hideReviewPage();
+    startSession('learn', qs, 0);
+    state.session.mode = 'mistakes'; // label for session
+    state.session.source = 'mistakes';
+    els.pageTitle.textContent = 'جلسة حل (الأخطاء)';
+    els.pageSubtitle.textContent = `حل ${qs.length} سؤال (${selected.length ? 'المحدد' : 'المفلتر'}${order==='random' ? '، عشوائي' : ''}).`;
+  }
+
+  // ---------- Interactions ----------
+  function onChoose(label) {
+    const q = currentQuestion();
+    if (!q) return;
+    const a = state.answers[q._id] || {};
+    // in test mode after finish, ignore
+    if (state.mode === 'test' && state.session?.finished) return;
+    // allow multiple attempts (each is recorded). In test mode block after finish only.
+
+    stopSpeak(); // stop reading when user picks an option
+    const now = Date.now();
+    const durationMs = (state._qShownAt ? Math.max(0, now - state._qShownAt) : null);
+    state._qShownAt = now; // prevent double timing oddities
+    const graded = q._hasAnswer;
+    const correct = graded ? (label === q.correct_answer) : null;
+    // record attempt (NEVER overwrite previous attempts)
+    const sessionMode = (state.session?.source === 'mistakes') ? 'mistakes' : (state.session?.mode || state.mode);
+    recordAttempt(q, label, { mode: sessionMode, durationMs, sessionId: state.session?.id || null });
+    // keep answers as summary of last attempt (compat)
+    state.answers[q._id] = {
+      choice: label,
+      correct: correct,
+      graded: graded,
+      revealed: state.mode === 'flash' ? !!a.revealed : true,
+      at: nowIso(),
+      attempt: (getQuestionAttempts(q._id).slice(-1)[0]?.n || 1),
+    };
+    persistPosition();
+    renderStats();
+    renderTestsList();
+    renderQuestionList();
+    renderQuestion();
+    renderReviewPage();
+  }
+
+  function toggleUnsureForCurrent() {
+    const q = currentQuestion(); if (!q) return;
+    const m = ensureMistake(q._id);
+    const willMark = !m.reasons.unsure;
+    if (willMark) {
+      markMistake(q._id, 'unsure');
+    } else {
+      unmarkMistakeReason(q._id, 'unsure');
+    }
+    persistPosition();
+    renderReviewControls(q);
+    renderReviewPage();
+  }
+
+  function toggleManualReviewForCurrent() {
+    const q = currentQuestion(); if (!q) return;
+    const m = ensureMistake(q._id);
+    const willMark = !m.reasons.manual;
+    if (willMark) {
+      markMistake(q._id, 'manual');
+    } else {
+      unmarkMistakeReason(q._id, 'manual');
+    }
+    persistPosition();
+    renderReviewControls(q);
+    renderReviewPage();
+  }
+
+  function removeCurrentFromMistakes() {
+    const q = currentQuestion(); if (!q) return;
+    removeFromMistakes(q._id);
+    persistPosition();
+    renderReviewControls(q);
+    renderReviewPage();
+    renderQuestionList();
+  }
+
+  function goNext() {
+    stopSpeak();
+    if (!state.questions.length) return;
+    if (state.index >= state.questions.length - 1) {
+      if (state.mode === 'test' && !state.session?.finished) {
+        finishSession('تم إنهاء الاختبار.');
+      } else {
+        finishSession('انتهت الجلسة.');
+      }
+      return;
+    }
+    state.index += 1;
+    if (state.session) state.session.index = state.index;
+    renderQuestion();
+    persistPosition();
+    maybeAutoSpeak();
+  }
+
+  function goPrev() {
+    stopSpeak();
+    if (state.index <= 0) return;
+    state.index -= 1;
+    if (state.session) state.session.index = state.index;
+    renderQuestion();
+    persistPosition();
+    maybeAutoSpeak();
+  }
+
+  function toggleReveal() {
+    const q = currentQuestion();
+    if (!q) return;
+    const a = state.answers[q._id] || { choice: null, correct: null, graded: q._hasAnswer, at: nowIso() };
+    a.revealed = !a.revealed;
+    a.at = nowIso();
+    state.answers[q._id] = a;
+    persistPosition();
+    renderQuestion();
+  }
+
+  function finishSession(reason) {
+    stopSpeak();
+    stopTimer();
+    if (state.session) state.session.finished = true;
+    // compute results
+    const total = state.questions.length;
+    let answered = 0, correct = 0, wrong = 0, ungraded = 0, unanswered = 0;
+    for (const q of state.questions) {
+      const a = state.answers[q._id];
+      if (!a || a.choice == null) { unanswered++; continue; }
+      answered++;
+      if (!q._hasAnswer) { ungraded++; continue; }
+      if (a.choice === q.correct_answer) correct++; else wrong++;
+    }
+
+    const gradable = total - state.questions.filter(q => !q._hasAnswer).length;
+    const pct = gradable ? Math.round((correct / gradable) * 100) : 0;
+
+    els.questionView.classList.add('hidden');
+    els.resultView.classList.remove('hidden');
+    els.resultTitle.textContent = reason || 'نتيجة الجلسة';
+    els.resultSummary.textContent = `أجبت على ${answered} من ${total}. ${ungraded ? `(${ungraded} سؤال بدون إجابة مؤكدة لم يُحتسب ضمن التصحيح).` : ''}`;
+    els.resultGrid.innerHTML = `
+      <div class="result-card"><div class="label">الإجمالي</div><div class="value">${total}</div></div>
+      <div class="result-card"><div class="label">صحيح</div><div class="value">${correct}</div></div>
+      <div class="result-card"><div class="label">خطأ</div><div class="value">${wrong}</div></div>
+      <div class="result-card"><div class="label">النسبة (مما له جواب)</div><div class="value">${pct}%</div></div>
+    `;
+    persistPosition();
+    renderStats();
+    renderTestsList();
+    renderQuestionList();
+  }
+
+  function reviewWrong() {
+    const wrongQs = state.questions.filter(q => {
+      const a = state.answers[q._id];
+      return a && a.choice != null && q._hasAnswer && a.choice !== q.correct_answer;
+    });
+    if (!wrongQs.length) {
+      alert('ما فيه أخطاء تراجعها في هذه الجلسة (أو الأسئلة بدون إجابة مؤكدة).');
+      return;
+    }
+    startSession('learn', wrongQs, 0);
+  }
+
+  function showEmpty() {
+    stopTimer();
+    stopSpeak();
+    hideReviewPage();
+    els.questionView.classList.add('hidden');
+    els.resultView.classList.add('hidden');
+    els.emptyState.classList.remove('hidden');
+  }
+
+  function endSession() {
+    if (state.mode === 'test' && state.session && !state.session.finished) {
+      if (!confirm('إنهاء الاختبار وعرض النتيجة؟')) return;
+      finishSession('تم إنهاء الاختبار.');
+      return;
+    }
+    showEmpty();
+    persistPosition();
+  }
+
+  function continueWhereLeft() {
+    const prog = loadLocalProgress();
+    const pos = prog && prog.last_position;
+    if (!pos || !Array.isArray(pos.questionIds) || !pos.questionIds.length) {
+      // fallback: first unanswered
+      const first = firstUnanswered();
+      if (first) {
+        selectTest(testKey(first.q));
+        startSession('learn', getGroups().find(g => g.key === testKey(first.q)).questions, first.index);
+      } else {
+        alert('ما فيه موضع محفوظ بعد. اختر اختبارًا للبدء.');
+      }
+      return;
+    }
+    // rebuild questions list from ids
+    const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+    const qs = pos.questionIds.map(id => byId.get(id)).filter(Boolean);
+    if (!qs.length) { alert('الموضع المحفوظ لا يطابق الأسئلة الحالية.'); return; }
+    state.selectedTestKey = pos.testKey || (qs[0] ? testKey(qs[0]) : null);
+    renderTestsList();
+    renderQuestionList();
+    startSession(pos.mode || 'learn', qs, Math.min(pos.index || 0, qs.length - 1));
+    // update page title
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    if (g) {
+      els.pageTitle.textContent = g.label;
+      els.pageSubtitle.textContent = `متابعة من حيث وقفت. عدد الأسئلة: ${qs.length}`;
+    }
+  }
+
+  function firstUnanswered() {
+    for (const q of state.allQuestions) {
+      const a = state.answers[q._id];
+      if (!a || a.choice == null) {
+        // find index within its group
+        const g = getGroups().find(x => x.key === testKey(q));
+        const idx = g ? g.questions.findIndex(x => x._id === q._id) : 0;
+        return { q, index: Math.max(0, idx) };
+      }
+    }
+    return null;
+  }
+
+
+  // ---------- Data / UI helpers ----------
+  async function loadQuestions() {
+    // Works for local python server AND static hosting (GitHub Pages/Netlify) AND offline (service worker/cache).
+    const sources = ['./questions.json', './data/questions.json', '/data/questions.json', '/api/questions'];
+    let lastErr = null;
+    let loaded = false;
+    for (const src of sources) {
+      try {
+        const res = await fetch(src, { cache: (src.startsWith('/api') ? 'no-store' : 'default') });
+        if (!res.ok) { lastErr = new Error('HTTP ' + res.status + ' (' + src + ')'); continue; }
+        const data = await res.json();
+        const arr = Array.isArray(data) ? data : (Array.isArray(data.questions) ? data.questions : []);
+        if (!arr.length) { lastErr = new Error('ملف الأسئلة فارغ: ' + src); continue; }
+        state.allQuestions = arr.map(normalizeQuestion);
+        loaded = true;
+        break;
+      } catch (e) { lastErr = e; }
+    }
+    if (!loaded) throw (lastErr || new Error('تعذر تحميل الأسئلة'));
+    // rebuild filteredByTest reference
+    if (state.selectedTestKey) {
+      const g = getGroups().find(x => x.key === state.selectedTestKey);
+      state.filteredByTest = g ? g.questions : [];
+    }
+  }
+
+  function getGroups() {
+    const map = new Map();
+    for (const q of state.allQuestions) {
+      const k = testKey(q);
+      if (!map.has(k)) map.set(k, { key: k, label: testLabel(q), questions: [], test: q._test, model: q._model, range: q.model_range || null });
+      map.get(k).questions.push(q);
+    }
+    const groups = Array.from(map.values());
+    groups.sort((a,b) => {
+      const ta = Number(a.test ?? 999), tb = Number(b.test ?? 999);
+      if (ta !== tb) return ta - tb;
+      const ma = Number(a.model ?? 999), mb = Number(b.model ?? 999);
+      if (ma !== mb) return ma - mb;
+      return String(a.range||'').localeCompare(String(b.range||''), 'ar');
+    });
+    // sort questions inside by question_number
+    for (const g of groups) g.questions.sort((a,b)=>(Number(a.question_number??999999)-Number(b.question_number??999999)));
+    return groups;
+  }
+
+  function renderStats() {
+    const total = state.allQuestions.length;
+    const answered = Object.keys(state.answers || {}).filter(k => state.answers[k] && state.answers[k].choice != null).length;
+    let correct = 0;
+    for (const q of state.allQuestions) {
+      const a = state.answers[q._id];
+      if (a && a.choice != null && q._hasAnswer && a.choice === q.correct_answer) correct++;
+    }
+    const noAnswer = state.allQuestions.filter(q => !q._hasAnswer).length;
+    if (els.statTotal) els.statTotal.textContent = String(total);
+    if (els.statAnswered) els.statAnswered.textContent = String(answered);
+    if (els.statCorrect) els.statCorrect.textContent = String(correct);
+    if (els.statNoAnswer) els.statNoAnswer.textContent = String(noAnswer);
+    if (els.globalProgressPill) els.globalProgressPill.textContent = `${answered} / ${total} مُجاب`;
+  }
+
+  function renderTestsList() {
+    const groups = getGroups();
+    if (!groups.length) {
+      els.testsList.innerHTML = '<div class="muted small">لا توجد اختبارات.</div>';
+      return;
+    }
+    els.testsList.innerHTML = groups.map(g => {
+      const answered = g.questions.filter(q => state.answers[q._id] && state.answers[q._id].choice != null).length;
+      const active = state.selectedTestKey === g.key ? 'active' : '';
+      return `
+        <button class="test-item ${active}" data-test-key="${esc(g.key)}">
+          <span class="test-item-title">${esc(g.label)}</span>
+          <span class="test-item-meta">${answered}/${g.questions.length}</span>
+        </button>`;
+    }).join('');
+    els.testsList.querySelectorAll('[data-test-key]').forEach(btn => {
+      btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
+    });
+  }
+
+  function renderQuestionList() {
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    if (!g) {
+      els.selectedTestInfo.textContent = 'لم يتم اختيار اختبار';
+      els.questionList.innerHTML = '<div class="muted">اختر اختبارًا من الشريط الجانبي.</div>';
+      return;
+    }
+    els.selectedTestInfo.textContent = `${g.label} — ${g.questions.length} سؤال`;
+    els.questionList.innerHTML = g.questions.map(q => {
+      const a = state.answers[q._id];
+      const m = state.mistakes[q._id];
+      const inMistakes = m && m.inMistakes;
+      let status = '<span class="status-neutral">لم يُجب</span>';
+      if (a && a.choice != null) {
+        if (!q._hasAnswer) status = `<span class="status-neutral">محفوظ (${esc(a.choice)})</span>`;
+        else if (a.choice === q.correct_answer) status = `<span class="status-good">صحيح (${esc(a.choice)})</span>`;
+        else status = `<span class="status-bad">غلط (${esc(a.choice)})</span>`;
+      }
+      const rev = inMistakes ? '<span class="status-bad" style="margin-inline-start:6px">• في الأخطاء</span>' : '';
+      const active = (state.session && currentQuestion() && currentQuestion()._id === q._id) ? 'active' : '';
+      return `
+        <button class="q-list-item ${active}" data-qid="${esc(q._id)}">
+          <div class="qli-top">
+            <span class="qli-num">سؤال ${esc(q.question_number ?? '؟')}</span>
+            <span class="qli-type">${esc(q.type || 'غير مصنف')}</span>
+          </div>
+          <div class="qli-text">${esc(q.question || '')}</div>
+          <div class="qli-status">${status}${rev}</div>
+        </button>`;
+    }).join('');
+    els.questionList.querySelectorAll('[data-qid]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const qid = btn.getAttribute('data-qid');
+        const group = getGroups().find(x => x.key === state.selectedTestKey);
+        if (!group) return;
+        const idx = group.questions.findIndex(x => x._id === qid);
+        startSession(state.mode || 'learn', group.questions, idx >= 0 ? idx : 0);
+      });
+    });
+  }
+
+  function selectTest(key) {
+    hideReviewPage();
+    state.selectedTestKey = key;
+    const group = getGroups().find(g => g.key === key);
+    state.filteredByTest = group ? group.questions : [];
+    els.pageTitle.textContent = group ? group.label : 'الصفحة الرئيسية';
+    els.pageSubtitle.textContent = group
+      ? `اختر وضع المذاكرة ثم ابدأ. عدد الأسئلة: ${group.questions.length}`
+      : 'اختر اختبارًا أو اضغط "كمّل من حيث وقفت".';
+    renderTestsList();
+    renderQuestionList();
+    if (group && group.questions.length) {
+      startSession(state.mode, group.questions, 0);
+    }
+  }
+  // ---------- Events ----------
+  function bindEvents() {
+    els.continueBtn.addEventListener('click', continueWhereLeft);
+    els.refreshBtn.addEventListener('click', async () => {
+      els.refreshBtn.disabled = true;
+      els.refreshBtn.textContent = 'جارٍ التحديث...';
+      try {
+        await loadQuestions();
+        renderStats();
+        renderTestsList();
+        renderQuestionList();
+        // if a session is active, try to keep it on same question id
+        if (state.session && state.questions.length) {
+          const currentId = state.questions[state.index]?._id;
+          const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+          const newQs = state.session.questionIds.map(id => byId.get(id)).filter(Boolean);
+          if (newQs.length) {
+            state.questions = newQs;
+            const newIndex = currentId ? newQs.findIndex(q => q._id === currentId) : state.index;
+            state.index = newIndex >= 0 ? newIndex : Math.min(state.index, newQs.length - 1);
+            renderQuestion();
+          }
+        }
+        els.saveStatus.textContent = 'تم تحديث الأسئلة من questions.json';
+      } catch (e) {
+        alert('تعذر تحديث الأسئلة: ' + (e.message || e));
+      } finally {
+        els.refreshBtn.disabled = false;
+        els.refreshBtn.textContent = 'تحديث الأسئلة';
+      }
+    });
+
+    els.backupBtn.addEventListener('click', () => {
+      downloadProgressBackup();
+    });
+    if (els.restoreInput) {
+      els.restoreInput.addEventListener('change', async (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        try {
+          const text = await f.text();
+          const data = JSON.parse(text);
+          if (!data || typeof data !== 'object') throw new Error('ملف غير صالح');
+          const merged = mergeProgress(loadLocalProgress(), data);
+          applyProgressToState(merged || data);
+          saveLocalProgress();
+          renderStats(); renderTestsList(); renderQuestionList(); renderReviewPage();
+          alert('تم استيراد النسخة الاحتياطية ودمجها بنجاح.');
+        } catch (err) {
+          alert('تعذر استيراد الملف: ' + (err.message || err));
+        } finally {
+          e.target.value = '';
+        }
+      });
+    }
+    if (els.restoreBtn) {
+      els.restoreBtn.addEventListener('click', () => { if (els.restoreInput) els.restoreInput.click(); });
+    }
+
+    els.modeSwitch.addEventListener('click', (e) => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn) return;
+      const mode = btn.dataset.mode;
+      // determine questions to use
+      let qs = state.questions.length ? state.questions : state.filteredByTest;
+      if (!qs.length && state.selectedTestKey) {
+        const g = getGroups().find(x => x.key === state.selectedTestKey);
+        qs = g ? g.questions : [];
+      }
+      if (!qs.length) {
+        // pick first group
+        const g = getGroups()[0];
+        if (g) { selectTest(g.key); return; }
+        alert('لا توجد أسئلة.');
+        return;
+      }
+      const currentId = state.questions[state.index]?._id;
+      let idx = 0;
+      if (currentId) {
+        const found = qs.findIndex(q => q._id === currentId);
+        if (found >= 0) idx = found;
+      }
+      startSession(mode, qs, idx);
+    });
+
+    els.prevBtn.addEventListener('click', goPrev);
+    els.nextBtn.addEventListener('click', goNext);
+    els.revealBtn.addEventListener('click', toggleReveal);
+    if (els.speakBtn) els.speakBtn.addEventListener('click', () => speakCurrentQuestion(false));
+    if (els.speakPassageBtn) els.speakPassageBtn.addEventListener('click', () => {
+      const q = currentQuestion(); if (q && q.passage) speakText('القطعة: ' + q.passage);
+    });
+    if (els.autoSpeakToggle) els.autoSpeakToggle.addEventListener('change', (e) => {
+      state.tts.auto = !!e.target.checked;
+      localStorage.setItem('qudurat_auto_speak', state.tts.auto ? '1' : '0');
+      if (state.tts.auto) speakCurrentQuestion(false); else stopSpeak();
+    });
+    if (els.ttsVoiceSelect) els.ttsVoiceSelect.addEventListener('change', (e) => {
+      const v = e.target.value;
+      if (v === 'browser') { state.tts.mode = 'browser'; }
+      else { state.tts.mode = 'edge'; state.tts.edgeVoice = v; localStorage.setItem('qudurat_tts_voice', v); }
+      localStorage.setItem('qudurat_tts_mode', state.tts.mode);
+      setTtsStatus(state.tts.mode === 'browser' ? 'وضع صوت المتصفح.' : 'جاهز (edge-tts).');
+    });
+    if (els.ttsRateRange) els.ttsRateRange.addEventListener('input', (e) => {
+      const n = Number(e.target.value);
+      state.tts.playbackRate = Math.min(2, Math.max(0.8, n));
+      if (els.ttsRateLabel) els.ttsRateLabel.textContent = state.tts.playbackRate.toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'') + 'x';
+      localStorage.setItem('qudurat_tts_playback_rate', String(state.tts.playbackRate));
+      // apply live to current audio
+      if (state.tts.audio) {
+        try { state.tts.audio.playbackRate = state.tts.playbackRate; } catch {}
+      }
+    });
+    if (els.unsureBtn) els.unsureBtn.addEventListener('click', toggleUnsureForCurrent);
+    if (els.markReviewBtn) els.markReviewBtn.addEventListener('click', toggleManualReviewForCurrent);
+    if (els.removeReviewBtn) els.removeReviewBtn.addEventListener('click', removeCurrentFromMistakes);
+    if (els.reviewPageBtn) els.reviewPageBtn.addEventListener('click', () => { showReviewPage(); });
+    if (els.startReviewSessionBtn) els.startReviewSessionBtn.addEventListener('click', startMistakesSessionFromSelection);
+    if (els.reviewFilterReason) els.reviewFilterReason.addEventListener('change', renderReviewPage);
+    if (els.reviewFilterTest) els.reviewFilterTest.addEventListener('change', renderReviewPage);
+    if (els.reviewFilterType) els.reviewFilterType.addEventListener('change', renderReviewPage);
+    if (els.reviewFilterWrongCount) els.reviewFilterWrongCount.addEventListener('change', renderReviewPage);
+    if (els.reviewFilterLastResult) els.reviewFilterLastResult.addEventListener('change', renderReviewPage);
+    if (els.reviewOrder) els.reviewOrder.addEventListener('change', () => {});
+    if (els.reviewSelectAllBtn) els.reviewSelectAllBtn.addEventListener('click', () => {
+      const entries = filterMistakeEntries(getMistakeEntries());
+      entries.forEach(e => { state.selectedMistakeIds[e.q._id] = true; });
+      renderReviewPage();
+    });
+    if (els.reviewSelectNoneBtn) els.reviewSelectNoneBtn.addEventListener('click', () => {
+      state.selectedMistakeIds = {};
+      renderReviewPage();
+    });
+    if (els.reviewSelectWrongAnyBtn) els.reviewSelectWrongAnyBtn.addEventListener('click', () => {
+      const entries = filterMistakeEntries(getMistakeEntries()).filter(e => e.stats.wrong > 0);
+      state.selectedMistakeIds = {};
+      entries.forEach(e => { state.selectedMistakeIds[e.q._id] = true; });
+      renderReviewPage();
+    });
+    if (els.reviewSelectLastWrongBtn) els.reviewSelectLastWrongBtn.addEventListener('click', () => {
+      const entries = filterMistakeEntries(getMistakeEntries()).filter(e => e.stats.last && e.stats.last.correct === false);
+      state.selectedMistakeIds = {};
+      entries.forEach(e => { state.selectedMistakeIds[e.q._id] = true; });
+      renderReviewPage();
+    });
+    if (els.reviewSelectWrongGt1Btn) els.reviewSelectWrongGt1Btn.addEventListener('click', () => {
+      const entries = filterMistakeEntries(getMistakeEntries()).filter(e => e.stats.wrong > 1);
+      state.selectedMistakeIds = {};
+      entries.forEach(e => { state.selectedMistakeIds[e.q._id] = true; });
+      renderReviewPage();
+    });
+    els.endSessionBtn.addEventListener('click', endSession);
+    els.reviewWrongBtn.addEventListener('click', reviewWrong);
+    els.backHomeBtn.addEventListener('click', showEmpty);
+
+    document.addEventListener('keydown', (e) => {
+      const tag = (document.activeElement && document.activeElement.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
+      if (els.questionView.classList.contains('hidden')) return;
+
+      if (e.key >= '1' && e.key <= '4') {
+        const idx = Number(e.key) - 1;
+        const q = currentQuestion();
+        if (q && q.options[idx]) {
+          e.preventDefault();
+          onChoose(q.options[idx].label);
+        }
+      } else if (e.key === 'Enter' && e.shiftKey) {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'ArrowLeft') {
+        // RTL: ArrowLeft feels like "next" to some users, ArrowRight "prev"
+        e.preventDefault();
+        goNext();
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        goPrev();
+      } else if (e.key === 'u' || e.key === 'U' || e.key === 'ع') {
+        e.preventDefault();
+        toggleUnsureForCurrent();
+      } else if (e.key === 'r' || e.key === 'R' || e.key === 'ق') {
+        e.preventDefault();
+        toggleManualReviewForCurrent();
+      } else if (e.key === 's' || e.key === 'S' || e.key === 'س') {
+        e.preventDefault();
+        toggleSpeakCurrent();
+      }
+    });
+  }
+
+  // ---------- Init ----------
+  async function refreshQuestionsSilently() {
+    try {
+      const before = state.allQuestions.length;
+      await loadQuestions();
+      if (state.allQuestions.length !== before) {
+        renderStats(); renderTestsList(); renderQuestionList();
+        if (state.session && state.questions.length) {
+          const currentId = state.questions[state.index]?._id;
+          const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+          const newQs = state.session.questionIds.map(id => byId.get(id)).filter(Boolean);
+          if (newQs.length) { state.questions = newQs; const ni = currentId ? newQs.findIndex(q=>q._id===currentId) : state.index; state.index = ni>=0?ni:Math.min(state.index,newQs.length-1); renderQuestion(); }
+        }
+        els.saveStatus.textContent = 'تم اكتشاف أسئلة جديدة وتحديثها';
+      }
+    } catch (_) {}
+  }
+
+  async function init() {
+    bindEvents();
+    initTTS();
+    try {
+      await loadQuestions();
+    } catch (e) {
+      els.testsList.innerHTML = `<div class="muted small">خطأ في تحميل الأسئلة: ${esc(e.message || e)}</div>`;
+      els.emptyState.innerHTML = `
+        <div class="empty-icon">⚠️</div>
+        <h3>تعذر تحميل الأسئلة</h3>
+        <p class="muted">تأكد من وجود الملف <code>data/questions.json</code> وأنه بصيغة JSON صحيحة.</p>
+        <p class="muted small">${esc(e.message || e)}</p>`;
+      return;
+    }
+
+    const local = loadLocalProgress();
+    const server = await loadServerProgress();
+    const merged = mergeProgress(local, server);
+    if (merged) {
+      if (merged.answers) state.answers = merged.answers;
+      if (merged.reviews) state.reviews = merged.reviews;
+      if (merged.mistakes) state.mistakes = merged.mistakes;
+      if (merged.attemptsByQid) state.attemptsByQid = merged.attemptsByQid;
+      if (merged.tts) {
+        if (merged.tts.voice) state.tts.edgeVoice = merged.tts.voice;
+        if (merged.tts.rate) state.tts.rate = merged.tts.rate;
+        if (typeof merged.tts.playbackRate === 'number') state.tts.playbackRate = merged.tts.playbackRate;
+        if (typeof merged.tts.auto === 'boolean') state.tts.auto = merged.tts.auto;
+        if (merged.tts.mode) state.tts.mode = merged.tts.mode;
+        if (els.autoSpeakToggle) els.autoSpeakToggle.checked = state.tts.auto;
+        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = (state.tts.mode === 'browser') ? 'browser' : state.tts.edgeVoice;
+        if (els.ttsRateRange) els.ttsRateRange.value = String(state.tts.playbackRate);
+        if (els.ttsRateLabel) els.ttsRateLabel.textContent = (Number(state.tts.playbackRate).toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'')) + 'x';
+      }
+      // also persist merged locally
+      localStorage.setItem('qudurat_progress_v1', JSON.stringify(buildProgressPayload()));
+    }
+
+    renderStats();
+    renderTestsList();
+    renderQuestionList();
+
+    // auto-select first group for convenience (but don't force-start a session)
+    const groups = getGroups();
+    if (groups.length) {
+      state.selectedTestKey = groups[0].key;
+      state.filteredByTest = groups[0].questions;
+      els.pageTitle.textContent = 'الصفحة الرئيسية';
+      els.pageSubtitle.textContent = `محمّل ${state.allQuestions.length} سؤال. اختر اختبارًا أو اضغط "كمّل من حيث وقفت".`;
+      renderTestsList();
+      renderQuestionList();
+    } else {
+      els.pageSubtitle.textContent = 'لا توجد أسئلة بعد. أضف أسئلة إلى data/questions.json ثم اضغط "تحديث الأسئلة".';
+    }
+
+    // Auto-refresh so newly added questions appear without manual reload (online only).
+    setInterval(() => { if (navigator.onLine) refreshQuestionsSilently(); }, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) refreshQuestionsSilently(); });
+    registerServiceWorker();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+
+})();

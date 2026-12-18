@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>مذاكرة القدرات - اللفظي</title>
+  <meta name="theme-color" content="#5f8f7a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">ق</div>
+        <div>
+          <h1>مذاكرة القدرات</h1>
+          <p class="muted">اللفظي — الأكثر تكرارًا</p>
+        </div>
+      </div>
+
+      <div class="side-actions">
+        <button id="continueBtn" class="btn primary block">كمّل من حيث وقفت</button>
+        <button id="reviewPageBtn" class="btn ghost block">📌 منطقة الأخطاء</button>
+        <button id="refreshBtn" class="btn ghost block">تحديث الأسئلة</button>
+      </div>
+
+      <div class="side-section">
+        <div class="side-title">الاختبارات</div>
+        <div id="testsList" class="tests-list">
+          <div class="muted small">جارٍ تحميل الأسئلة...</div>
+        </div>
+      </div>
+
+      <div class="side-section side-footer">
+        <button id="backupBtn" class="btn ghost block small-btn">تنزيل نسخة احتياطية (JSON)</button>
+        <button id="restoreBtn" class="btn ghost block small-btn">استيراد نسخة احتياطية</button>
+        <input id="restoreInput" type="file" accept="application/json,.json" class="hidden">
+        <div class="muted tiny" id="saveStatus">التقدم يُحفظ على هذا الجهاز</div>
+        <div class="muted tiny">يعمل بدون إنترنت بعد أول فتح (PWA).</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">منصة شخصية محلية</div>
+          <h2 id="pageTitle">الصفحة الرئيسية</h2>
+          <p id="pageSubtitle" class="muted">اختر اختبارًا أو اضغط "كمّل من حيث وقفت".</p>
+        </div>
+        <div class="topbar-right">
+          <div class="pill" id="globalProgressPill">الإنجاز 0%</div>
+        </div>
+      </header>
+
+      <section class="stats-grid" id="statsGrid">
+        <div class="stat-card">
+          <div class="stat-label">الأسئلة المحمّلة</div>
+          <div class="stat-value" id="statTotal">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">تمت الإجابة</div>
+          <div class="stat-value" id="statAnswered">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">صحيح (مما له جواب)</div>
+          <div class="stat-value" id="statCorrect">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">بدون إجابة مؤكدة</div>
+          <div class="stat-value" id="statNoAnswer">0</div>
+        </div>
+      </section>
+
+      <section class="panel mode-panel">
+        <div class="panel-head">
+          <div>
+            <h3>وضع المذاكرة</h3>
+            <p class="muted small">يقرأ الأسئلة من <code>data/questions.json</code> تلقائيًا (أي إضافة جديدة تظهر بعد التحديث).</p>
+          </div>
+          <div class="mode-switch" id="modeSwitch">
+            <button class="mode-btn active" data-mode="learn">تعلم (الإجابة فورًا)</button>
+            <button class="mode-btn" data-mode="test">اختبار (بمؤقت)</button>
+            <button class="mode-btn" data-mode="flash">بطاقات حفظ</button>
+          </div>
+        </div>
+
+        <div class="panel-body" id="sessionArea">
+          <div class="empty-state" id="emptyState">
+            <div class="empty-icon">📚</div>
+            <h3>جاهز نبدأ؟</h3>
+            <p class="muted">اختر اختبارًا من القائمة، أو اضغط <strong>كمّل من حيث وقفت</strong>.</p>
+            <p class="muted small">ملاحظة: الأسئلة بدون إجابة صحيحة مؤكدة ستُعرض للمذاكرة فقط <strong>بدون تصحيح</strong>.</p>
+          </div>
+
+          <div id="questionView" class="question-view hidden">
+            <div class="q-top">
+              <div class="q-meta">
+                <span class="badge" id="qTestModel">اختبار - نموذج</span>
+                <span class="badge soft" id="qType">النوع</span>
+                <span class="badge warn hidden" id="qNoAnswerBadge">بدون إجابة مؤكدة</span>
+              </div>
+              <div class="q-progress">
+                <span id="qCounter">1 / 1</span>
+                <span class="timer hidden" id="timer">00:00</span>
+              </div>
+            </div>
+
+            <div class="progress-track"><div class="progress-bar" id="progressBar" style="width:0%"></div></div>
+
+            <div id="passageBox" class="passage hidden"></div>
+            <div class="question-text" id="questionText"></div>
+
+            <div class="options" id="optionsList"></div>
+
+            <div id="feedbackBox" class="feedback hidden"></div>
+
+            <div class="q-actions q-actions-all">
+              <div class="q-actions-right">
+                <button id="prevBtn" class="btn ghost">السابق</button>
+                <button id="nextBtn" class="btn primary">التالي</button>
+                <button id="unsureBtn" class="btn ghost warn-btn" title="اختصار: U">🤔 مو متأكد (U)</button>
+                <button id="markReviewBtn" class="btn ghost" title="اختصار: R">🔖 علّم للمراجعة (R)</button>
+                <button id="removeReviewBtn" class="btn ghost danger-ghost hidden">شيله من الأخطاء</button>
+                <button id="speakBtn" class="btn ghost">🔊 اقرأ (W)</button>
+                <button id="speakPassageBtn" class="btn ghost hidden">اقرأ القطعة</button>
+                <button id="revealBtn" class="btn ghost hidden">أظهر الجواب</button>
+                <button id="endSessionBtn" class="btn ghost danger-ghost">إنهاء الجلسة</button>
+              </div>
+            </div>
+            <div class="review-badge-row"><span id="reviewBadge" class="review-badge hidden"></span></div>
+
+            <div class="tts-row">
+              <label class="tts-toggle"><input type="checkbox" id="autoSpeakToggle"> تشغيل تلقائي</label>
+              <label class="tts-toggle">الصوت
+                <select id="ttsVoiceSelect" class="tts-select">
+                  <option value="ar-SA-ZariyahNeural">أنثى (Zariyah)</option>
+                  <option value="ar-SA-HamedNeural">ذكر (Hamed)</option>
+                  <option value="browser">صوت المتصفح (احتياطي)</option>
+                </select>
+              </label>
+              <label class="tts-toggle tts-speed-wrap">السرعة
+                <input id="ttsRateRange" type="range" min="0.8" max="2" step="0.05" value="1.15" class="tts-range">
+                <span id="ttsRateLabel" class="tts-rate-label">1.15x</span>
+              </label>
+              <span class="muted tiny" id="ttsVoiceStatus">جاهز.</span>
+            </div>
+
+            <div class="keyboard-hint muted tiny">
+              اختصارات: <kbd>1</kbd>-<kbd>4</kbd> خيار، <kbd>Enter</kbd> التالي، <kbd>←</kbd>/<kbd>→</kbd> تنقل، <kbd>U</kbd> مو متأكد، <kbd>R</kbd> علّم للمراجعة، <kbd>S</kbd> إيقاف/تشغيل الصوت.
+            </div>
+          </div>
+
+          <div id="resultView" class="result-view hidden">
+            <h3 id="resultTitle">نتيجة الجلسة</h3>
+            <p id="resultSummary" class="muted"></p>
+            <div class="result-grid" id="resultGrid"></div>
+            <div class="result-actions">
+              <button id="reviewWrongBtn" class="btn primary">راجع الأخطاء</button>
+              <button id="backHomeBtn" class="btn ghost">رجوع للرئيسية</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="reviewPanel" style="display:none">
+        <div class="panel-head">
+          <div>
+            <h3>📌 منطقة الأخطاء</h3>
+            <p class="muted small">أي سؤال غلطت فيه (حتى لو صح بعدين) يدخل هنا ولا يطلع إلا يدويًا. كل محاولة محفوظة.</p>
+          </div>
+          <div class="muted small" id="reviewCountInfo"></div>
+        </div>
+        <div class="panel-body">
+          <div class="review-stats" id="reviewStats"></div>
+          <div class="review-filters">
+            <label>السبب
+              <select id="reviewFilterReason" class="tts-select">
+                <option value="all">الكل</option>
+                <option value="wrong">غلط</option>
+                <option value="unsure">مو متأكد</option>
+                <option value="manual">علّمته للمراجعة</option>
+                <option value="any_error">أي خطأ (في أي محاولة)</option>
+              </select>
+            </label>
+            <label>الاختبار
+              <select id="reviewFilterTest" class="tts-select"><option value="all">كل الاختبارات</option></select>
+            </label>
+            <label>نوع السؤال
+              <select id="reviewFilterType" class="tts-select"><option value="all">الكل</option></select>
+            </label>
+            <label>عدد مرات الغلط
+              <select id="reviewFilterWrongCount" class="tts-select">
+                <option value="all">الكل</option>
+                <option value="1">1+</option>
+                <option value="2">2+</option>
+                <option value="3">3+</option>
+              </select>
+            </label>
+            <label>آخر نتيجة
+              <select id="reviewFilterLastResult" class="tts-select">
+                <option value="all">الكل</option>
+                <option value="wrong">آخر محاولة غلط</option>
+                <option value="correct">آخر محاولة صح</option>
+                <option value="any_wrong">غلط بأي محاولة (مو بس آخر)</option>
+                <option value="wrong_gt1">غلط أكثر من مرة</option>
+              </select>
+            </label>
+            <label>الترتيب
+              <select id="reviewOrder" class="tts-select">
+                <option value="normal">عادي</option>
+                <option value="random">عشوائي</option>
+              </select>
+            </label>
+          </div>
+          <div class="review-actions-row review-actions-row-2">
+            <button id="reviewSelectAllBtn" class="btn ghost small-btn">تحديد الكل (المفلتر)</button>
+            <button id="reviewSelectNoneBtn" class="btn ghost small-btn">إلغاء التحديد</button>
+            <button id="reviewSelectWrongAnyBtn" class="btn ghost small-btn">حدد اللي غلط بأي محاولة</button>
+            <button id="reviewSelectLastWrongBtn" class="btn ghost small-btn">حدد آخر محاولة غلط</button>
+            <button id="reviewSelectWrongGt1Btn" class="btn ghost small-btn">حدد اللي غلط أكثر من مرة</button>
+            <button id="startReviewSessionBtn" class="btn primary">ابدأ جلسة حل (المحدد/المفلتر)</button>
+          </div>
+          <div id="reviewList" class="question-list review-list">
+            <div class="muted">لا توجد أسئلة في منطقة الأخطاء.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="questionListPanel">
+        <div class="panel-head">
+          <div>
+            <h3>قائمة الأسئلة في الاختبار المحدد</h3>
+            <p class="muted small">اضغط على أي سؤال لفتحه مباشرة.</p>
+          </div>
+          <div class="muted small" id="selectedTestInfo">لم يتم اختيار اختبار</div>
+        </div>
+        <div class="panel-body">
+          <div id="questionList" class="question-list">
+            <div class="muted">اختر اختبارًا من الشريط الجانبي.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
