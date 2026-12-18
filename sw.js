@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qudurat-v1';
+const CACHE_NAME = 'qudurat-v3';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -10,18 +10,28 @@ const CORE_ASSETS = [
   './icon.svg'
 ];
 
+async function precacheAll() {
+  const cache = await caches.open(CACHE_NAME);
+  await Promise.allSettled(CORE_ASSETS.map(async (url) => {
+    try {
+      const req = new Request(url, { cache: 'reload' });
+      const res = await fetch(req);
+      if (res && res.ok) await cache.put(req, res.clone());
+    } catch (_) {
+      // try without reload
+      try {
+        const req2 = new Request(url);
+        const res2 = await fetch(req2);
+        if (res2 && res2.ok) await cache.put(req2, res2.clone());
+      } catch (_) {}
+    }
+  }));
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    // cache what exists; ignore missing
-    await Promise.allSettled(CORE_ASSETS.map(async (url) => {
-      try {
-        const req = new Request(url, { cache: 'reload' });
-        const res = await fetch(req);
-        if (res && res.ok) await cache.put(req, res);
-      } catch (_) {}
-    }));
-    self.skipWaiting();
+    await precacheAll();
+    await self.skipWaiting();
   })());
 });
 
@@ -33,37 +43,70 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+  if (data.type === 'PRECACHE') {
+    event.waitUntil(precacheAll());
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
-  const url = new URL(req.url);
 
-  // Only handle same-origin
+  const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // API calls: network-first, fallback to cache/error (do not cache POST endpoints; GET progress fallback handled by app)
-  if (url.pathname.startsWith('/api/')) {
+  // API: network-first, fallback JSON
+  if (url.pathname.includes('/api/')) {
     event.respondWith((async () => {
-      try {
-        return await fetch(req);
-      } catch (e) {
-        // for progress GET, app handles localStorage; return 503 json
+      try { return await fetch(req); }
+      catch (e) {
         return new Response(JSON.stringify({ ok:false, offline:true }), {
-          status: 503,
-          headers: { 'Content-Type': 'application/json; charset=utf-8' }
+          status: 503, headers: { 'Content-Type': 'application/json; charset=utf-8' }
         });
       }
     })());
     return;
   }
 
-  // App/data/audio files: cache-first, then network, then cache fallback
+  // Navigation: network-first, fallback to cached page/index
+  if (req.mode === 'navigate') {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      try {
+        const res = await fetch(req);
+        if (res && res.ok) {
+          cache.put(req, res.clone());
+          // also keep index fresh
+          const copy = res.clone();
+          cache.put('./index.html', copy).catch(()=>{});
+        }
+        return res;
+      } catch (e) {
+        const cached = await cache.match(req, { ignoreSearch: true });
+        if (cached) return cached;
+        const index = await cache.match('./index.html', { ignoreSearch: true })
+          || await cache.match('./', { ignoreSearch: true });
+        if (index) return index;
+        return new Response('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>بدون إنترنت</title><body style="font-family:Tahoma,Arial;background:#f7f3ea;color:#1f2f45;padding:24px;line-height:1.8"><h2>الموقع غير محفوظ بعد على هذا الجهاز</h2><p>افتح الرابط مرة واحدة وأنت متصل بالإنترنت، وانتظر حتى تظهر رسالة "جاهز للعمل بدون إنترنت"، ثم جرّب مرة ثانية.</p></body></html>', {
+          status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        });
+      }
+    })());
+    return;
+  }
+
+  // Static/assets: cache-first, then network
   event.respondWith((async () => {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(req, { ignoreSearch: true });
     if (cached) {
-      // update in background for non-audio files
-      if (!url.pathname.startsWith('/audio/')) {
+      if (!url.pathname.includes('/audio/')) {
         event.waitUntil(fetch(req).then(res => {
           if (res && res.ok) cache.put(req, res.clone());
         }).catch(() => {}));
@@ -72,26 +115,23 @@ self.addEventListener('fetch', (event) => {
     }
     try {
       const res = await fetch(req);
-      if (res && res.ok) {
-        // cache static assets, data, audio
-        const p = url.pathname;
-        if (p === '/' || p.endsWith('.html') || p.endsWith('.css') || p.endsWith('.js') ||
-            p.endsWith('.json') || p.endsWith('.svg') || p.endsWith('.png') || p.endsWith('.webmanifest') ||
-            p.startsWith('/audio/') || p.startsWith('/data/')) {
-          cache.put(req, res.clone());
-        }
+      if (res && (res.ok || res.type === 'opaque')) {
+        cache.put(req, res.clone());
       }
       return res;
     } catch (e) {
-      // offline fallback: serve index for navigation
-      if (req.mode === 'navigate') {
-        const idx = await cache.match('./index.html') || await cache.match('./');
-        if (idx) return idx;
+      // common fallbacks
+      const path = url.pathname;
+      if (path.endsWith('/questions.json') || path.endsWith('questions.json')) {
+        const alt = await cache.match('./questions.json', { ignoreSearch: true })
+          || await cache.match('./data/questions.json', { ignoreSearch: true });
+        if (alt) return alt;
       }
-      return new Response('غير متصل بالإنترنت والملف غير محفوظ بعد.', {
-        status: 503,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-      });
+      if (path.endsWith('/') || path.endsWith('/index.html')) {
+        const alt = await cache.match('./index.html', { ignoreSearch: true });
+        if (alt) return alt;
+      }
+      return new Response('', { status: 504 });
     }
   })());
 });

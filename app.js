@@ -467,7 +467,7 @@
     try { localStorage.setItem('qudurat_progress_backup', JSON.stringify(payload)); } catch {}
     state.lastSavedAt = new Date();
     const t = state.lastSavedAt.toLocaleTimeString('ar-SA');
-    els.saveStatus.textContent = 'تم الحفظ على هذا الجهاز ' + t;
+    setSaveStatus('تم الحفظ على هذا الجهاز ' + t);
     // also try server save (best effort, only when online)
     if (navigator.onLine) {
       fetch('/api/progress', {
@@ -475,7 +475,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }).then(r => {
-        if (r && r.ok) els.saveStatus.textContent = 'تم الحفظ (جهاز + سيرفر) ' + t;
+        if (r && r.ok) setSaveStatus('تم الحفظ (جهاز + سيرفر) ' + t);
       }).catch(() => {});
     }
   }
@@ -1101,16 +1101,77 @@
     }
   }
 
+  async function warmOfflineCache() {
+    // Extra safety: cache core files from page too (helps even before SW controls page)
+    if (!('caches' in window)) return;
+    try {
+      const cache = await caches.open('qudurat-v3');
+      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json'];
+      await Promise.allSettled(assets.map(async (url) => {
+        const existing = await cache.match(url, { ignoreSearch: true });
+        if (existing) return;
+        const res = await fetch(url, { cache: 'default' });
+        if (res && res.ok) await cache.put(url, res.clone());
+      }));
+    } catch (e) {
+      console.warn('warmOfflineCache failed', e);
+    }
+  }
+
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
-    // Works on https or localhost. (file:// won't work, but we also support local python server.)
     const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
     if (location.protocol !== 'https:' && !isLocalhost) return;
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+
+    const doRegister = async () => {
+      try {
+        const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
         console.log('SW registered', reg.scope);
-      }).catch((e) => console.warn('SW register failed', e));
-    });
+        // If there's a waiting worker, activate it
+        if (reg.waiting) {
+          try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch {}
+        }
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed') {
+              if (navigator.serviceWorker.controller) {
+                setSaveStatus('تم تحديث ملفات الموقع (سيُستخدم بالتحديث القادم).');
+              } else {
+                setSaveStatus('تم حفظ الموقع للعمل بدون إنترنت ✅');
+              }
+            }
+          });
+        });
+
+        // When controlled, we're offline-ready
+        if (navigator.serviceWorker.controller) {
+          setSaveStatus('جاهز للعمل بدون إنترنت ✅');
+        }
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          setSaveStatus('جاهز للعمل بدون إنترنت ✅');
+        });
+
+        // Ask SW to precache everything now
+        if (navigator.serviceWorker.controller) {
+          navigator.serviceWorker.controller.postMessage({ type: 'PRECACHE' });
+        } else {
+          // first install: wait a bit then warm cache from page as fallback
+          setTimeout(() => { warmOfflineCache(); }, 1500);
+        }
+      } catch (e) {
+        console.warn('SW register failed', e);
+      }
+    };
+
+    // register ASAP (don't wait only for load; but load is safe too)
+    doRegister();
+    window.addEventListener('load', () => { warmOfflineCache(); });
+  }
+
+  function setSaveStatus(msg) {
+    if (els.saveStatus) els.saveStatus.textContent = msg;
   }
   // ---------- Review page ----------
   function getReviewEntries() {
