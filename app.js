@@ -30,7 +30,6 @@
 
   const els = {
     testsList: document.getElementById('testsList'),
-    outsideTestsList: document.getElementById('outsideTestsList'),
     continueBtn: document.getElementById('continueBtn'),
     reviewPageBtn: document.getElementById('reviewPageBtn'),
     noAnswerBtn: document.getElementById('noAnswerBtn'),
@@ -246,6 +245,21 @@
   function sectionLabel(q) {
     const n = sectionNumber(q);
     return n == null ? 'القسم غير محدد' : `القسم ${n}`;
+  }
+
+  // Sections outside "الأكثر تكراراً" stay in the files but are hidden from
+  // every UI path. Nothing is deleted from questions.json / progress.
+  function isHiddenQuestion(q) {
+    if (!q) return false;
+    const sec = sectionNumber(q);
+    if (sec != null) return REMOVED_SECTIONS.has(sec);
+    // Test 15 is fully uncertain in the map; keep the earlier browsing boundary:
+    // its last 6 questions belong to the hidden section 149.
+    if (q.test_number === 15 && Number(q.question_number) >= 61) return true;
+    return false;
+  }
+  function visibleQuestions() {
+    return state.allQuestions.filter(q => !isHiddenQuestion(q));
   }
 
   function fmtTime(sec) {
@@ -1218,7 +1232,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v4');
+      const cache = await caches.open('qudurat-v5');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './sections_map.json', './data/sections_map.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
@@ -1342,7 +1356,7 @@
   }
   // ---------- Review page ----------
   function getReviewEntries() {
-    const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+    const byId = new Map(visibleQuestions().map(q => [q._id, q]));
     const entries = [];
     for (const [qid, r] of Object.entries(state.reviews || {})) {
       if (!r || !r.inReview) continue;
@@ -1468,7 +1482,7 @@
   }
 
   function getMistakeEntries() {
-    const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+    const byId = new Map(visibleQuestions().map(q => [q._id, q]));
     const entries = [];
     for (const [qid, m] of Object.entries(state.mistakes || {})) {
       if (!m || !m.inMistakes) continue;
@@ -1535,11 +1549,11 @@
   }
 
   function openQuestionById(qid) {
-    const q = state.allQuestions.find(x => x._id === qid);
+    const q = visibleQuestions().find(x => x._id === qid);
     if (!q) return;
     const g = getGroups().find(x => x.questions.some(y => y._id === qid));
     const qs = g ? g.questions : [q];
-    state.selectedTestKey = g ? g.key : (sectionNumber(q) != null ? `s${sectionNumber(q)}` : testKey(q));
+    state.selectedTestKey = g ? g.key : testKey(q);
     renderTestsList(); renderQuestionList();
     const idx = qs.findIndex(x => x._id === qid);
     hideReviewPage();
@@ -1835,8 +1849,8 @@
       }
       return;
     }
-    // rebuild questions list from ids
-    const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+    // rebuild questions list from ids, skipping hidden outside sections
+    const byId = new Map(visibleQuestions().map(q => [q._id, q]));
     const qs = pos.questionIds.map(id => byId.get(id)).filter(Boolean);
     if (!qs.length) { alert('الموضع المحفوظ لا يطابق الأسئلة الحالية.'); return; }
     const g0 = qs[0] ? getGroups().find(x => x.questions.some(y => y._id === qs[0]._id)) : null;
@@ -1853,7 +1867,7 @@
   }
 
   function firstUnanswered() {
-    for (const q of state.allQuestions) {
+    for (const q of visibleQuestions()) {
       const a = state.answers[q._id];
       if (!a || a.choice == null) {
         // find index within its group
@@ -1893,88 +1907,41 @@
     }
   }
 
-  // Grouping uses the map's section when known. For questions the map marks
-  // uncertain, it keeps the earlier boundary only for browsing (never as a
-  // displayed section number), so unclear rows stay where the user had them.
-  function groupingInfo(q) {
-    const sec = sectionNumber(q);
-    if (sec != null) {
-      return { section: sec, label: `القسم ${sec}`, outside: REMOVED_SECTIONS.has(sec), key: `s${sec}`, uncertain: false };
-    }
-    if (q.test_number === 15) {
-      // Earlier preserved boundary: test 15's last 6 questions are outside.
-      const outside = Number(q.question_number) >= 61;
-      return {
-        section: outside ? 149 : 141,
-        label: `اختبار 15 — أقسام غير محددة`,
-        outside,
-        key: `t15-unknown-${outside ? 'outside' : 'kept'}`,
-        uncertain: true,
-      };
-    }
-    const anchor = state.allQuestions.find(x => x.test_number === q.test_number && sectionNumber(x) != null);
-    if (anchor) {
-      const aSec = sectionNumber(anchor);
-      return {
-        section: aSec,
-        label: `القسم ${aSec}`,
-        outside: REMOVED_SECTIONS.has(aSec),
-        key: `s${aSec}`,
-        uncertain: true,
-      };
-    }
-    return {
-      section: null,
-      label: `اختبار ${q.test_number} — أقسام غير محددة`,
-      outside: false,
-      key: `t${q.test_number}-unknown`,
-      uncertain: true,
-    };
-  }
-
+  // Original order restored: each file/test (its 10 sections) stays together.
+  // Hidden outside sections are filtered out before grouping.
   function getGroups() {
     const map = new Map();
-    for (const q of state.allQuestions) {
-      const info = groupingInfo(q);
-      if (!map.has(info.key)) {
-        map.set(info.key, {
-          key: info.key,
-          label: info.label,
-          questions: [],
-          test: q._test,
-          section: info.section,
-          model: q._model,
-          range: q.model_range || null,
-          outside: !!info.outside,
-          uncertain: !!info.uncertain,
-        });
-      }
-      map.get(info.key).questions.push(q);
+    for (const q of visibleQuestions()) {
+      const k = testKey(q);
+      if (!map.has(k)) map.set(k, {
+        key: k,
+        label: testLabel(q),
+        questions: [],
+        test: q._test,
+        model: q._model,
+        range: q.model_range || null,
+      });
+      map.get(k).questions.push(q);
     }
     const groups = Array.from(map.values());
     groups.sort((a,b) => {
-      if (a.outside !== b.outside) return a.outside ? 1 : -1;
       const ta = Number(a.test ?? 999), tb = Number(b.test ?? 999);
       if (ta !== tb) return ta - tb;
-      const sa = Number(a.section ?? 999999), sb = Number(b.section ?? 999999);
-      if (sa !== sb) return sa - sb;
-      return String(a.key).localeCompare(String(b.key));
+      const ma = Number(a.model ?? 999), mb = Number(b.model ?? 999);
+      if (ma !== mb) return ma - mb;
+      return String(a.range||'').localeCompare(String(b.range||''), 'ar');
     });
-    // sort questions inside by question_number
     for (const g of groups) g.questions.sort((a,b)=>(Number(a.question_number??999999)-Number(b.question_number??999999)));
     return groups;
   }
 
   function renderTestsList() {
     const groups = getGroups();
-    const kept = groups.filter(g => !g.outside);
-    const outside = groups.filter(g => g.outside);
     if (!groups.length) {
-      if (els.testsList) els.testsList.innerHTML = '<div class="muted small">لا توجد أسئلة.</div>';
-      if (els.outsideTestsList) els.outsideTestsList.innerHTML = '';
+      if (els.testsList) els.testsList.innerHTML = '<div class="muted small">لا توجد اختبارات.</div>';
       return;
     }
-    const htmlFor = (g) => {
+    if (els.testsList) els.testsList.innerHTML = groups.map(g => {
       const answered = g.questions.filter(q => state.answers[q._id] && state.answers[q._id].choice != null).length;
       const active = state.selectedTestKey === g.key ? 'active' : '';
       return `
@@ -1982,41 +1949,23 @@
           <span class="test-item-title">${esc(g.label)}</span>
           <span class="test-item-meta">${answered}/${g.questions.length}</span>
         </button>`;
-    };
-    if (els.testsList) els.testsList.innerHTML = kept.map(htmlFor).join('');
-    if (els.outsideTestsList) {
-      const seenTests = new Set();
-      els.outsideTestsList.innerHTML = outside.map(g => {
-        const t = Number(g.test);
-        let alert = '';
-        if (!seenTests.has(t)) {
-          seenTests.add(t);
-          const secs = outside.filter(x => Number(x.test) === t).map(x => Number(x.section)).filter(n => Number.isFinite(n));
-          const min = Math.min(...secs), max = Math.max(...secs);
-          if (Number.isFinite(min) && Number.isFinite(max)) {
-            alert = `<div class="group-alert">هذا الاختبار فيه أقسام من ${min} إلى ${max}، والأقسام الزايدة طلعت من الأكثر تكراراً</div>`;
-          }
-        }
-        return alert + htmlFor(g);
-      }).join('');
-    }
+    }).join('');
     els.testsList?.querySelectorAll('[data-test-key]').forEach(btn => {
-      btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
-    });
-    els.outsideTestsList?.querySelectorAll('[data-test-key]').forEach(btn => {
       btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
     });
   }
 
   function renderStats() {
-    const total = state.allQuestions.length;
-    const answered = Object.keys(state.answers || {}).filter(k => state.answers[k] && state.answers[k].choice != null).length;
+    const visible = visibleQuestions();
+    const total = visible.length;
+    const visibleIds = new Set(visible.map(q => q._id));
+    const answered = Object.keys(state.answers || {}).filter(k => visibleIds.has(k) && state.answers[k] && state.answers[k].choice != null).length;
     let correct = 0;
-    for (const q of state.allQuestions) {
+    for (const q of visible) {
       const a = state.answers[q._id];
       if (a && a.choice != null && q._hasAnswer && a.choice === q.correct_answer) correct++;
     }
-    const noAnswer = state.allQuestions.filter(q => !q._hasAnswer).length;
+    const noAnswer = visible.filter(q => !q._hasAnswer && !q._userAnswer).length;
     if (els.statTotal) els.statTotal.textContent = String(total);
     if (els.statAnswered) els.statAnswered.textContent = String(answered);
     if (els.statCorrect) els.statCorrect.textContent = String(correct);
@@ -2098,7 +2047,7 @@
   function renderNoAnswerPage() {
     if (!els.noAnswerList) return;
     const byTest = new Map();
-    for (const q of state.allQuestions) {
+    for (const q of visibleQuestions()) {
       const t = q.test_number ?? '؟';
       if (!byTest.has(t)) byTest.set(t, { all: [], missing: [] });
       byTest.get(t).all.push(q);
@@ -2114,7 +2063,7 @@
     els.noAnswerList.querySelectorAll('[data-no-answer-test]').forEach(btn => {
       btn.addEventListener('click', () => {
         const t = Number(btn.getAttribute('data-no-answer-test'));
-        const qs = state.allQuestions.filter(q => q.test_number === t && !q._hasAnswer && !q._userAnswer);
+        const qs = visibleQuestions().filter(q => q.test_number === t && !q._hasAnswer && !q._userAnswer);
         if (!qs.length) {
           alert('لا توجد أسئلة بدون إجابة مؤكدة في هذا الاختبار.');
           return;
@@ -2141,7 +2090,7 @@
         // if a session is active, try to keep it on same question id
         if (state.session && state.questions.length) {
           const currentId = state.questions[state.index]?._id;
-          const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+          const byId = new Map(visibleQuestions().map(q => [q._id, q]));
           const newQs = state.session.questionIds.map(id => byId.get(id)).filter(Boolean);
           if (newQs.length) {
             state.questions = newQs;
@@ -2347,7 +2296,7 @@
         renderStats(); renderTestsList(); renderQuestionList();
         if (state.session && state.questions.length) {
           const currentId = state.questions[state.index]?._id;
-          const byId = new Map(state.allQuestions.map(q => [q._id, q]));
+          const byId = new Map(visibleQuestions().map(q => [q._id, q]));
           const newQs = state.session.questionIds.map(id => byId.get(id)).filter(Boolean);
           if (newQs.length) { state.questions = newQs; const ni = currentId ? newQs.findIndex(q=>q._id===currentId) : state.index; state.index = ni>=0?ni:Math.min(state.index,newQs.length-1); renderQuestion(); }
         }
@@ -2406,7 +2355,7 @@
       state.selectedTestKey = groups[0].key;
       state.filteredByTest = groups[0].questions;
       els.pageTitle.textContent = 'الصفحة الرئيسية';
-      els.pageSubtitle.textContent = `محمّل ${state.allQuestions.length} سؤال. اختر اختبارًا أو اضغط "كمّل من حيث وقفت".`;
+      els.pageSubtitle.textContent = `محمّل ${visibleQuestions().length} سؤال للمراجعة. اختر اختبارًا أو اضغط "كمّل من حيث وقفت".`;
       renderTestsList();
       renderQuestionList();
     } else {
