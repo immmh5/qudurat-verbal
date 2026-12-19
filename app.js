@@ -17,6 +17,11 @@
     timerId: null,
     lastSavedAt: null,
     selectedMistakeIds: {}, // qid -> true (manual selection in mistakes page)
+    sectionMap: null,       // additive overlay: test_number + form question number -> section/kind/passage flag
+    userAnswers: {},        // qid -> { choice, at, source:'من المستخدم' } (device-only, additive)
+    blankReopenQids: new Set(), // questions reopened from review/mistakes: show blank, keep attempts
+    updateWorker: null,     // waiting service worker, if any
+    reloading: false,       // avoid double reload during update
     tts: { voices: [], arabicVoices: [], selected: null, auto: false, supported: false,
            mode: 'edge', edgeVoice: 'ar-SA-ZariyahNeural', rate: '+0%', edgeAvailable: false,
            audio: null, playbackRate: 1.15, reqSeq: 0, fetchController: null,
@@ -25,8 +30,18 @@
 
   const els = {
     testsList: document.getElementById('testsList'),
+    outsideTestsList: document.getElementById('outsideTestsList'),
     continueBtn: document.getElementById('continueBtn'),
     reviewPageBtn: document.getElementById('reviewPageBtn'),
+    noAnswerBtn: document.getElementById('noAnswerBtn'),
+    noAnswerPanel: document.getElementById('noAnswerPanel'),
+    noAnswerList: document.getElementById('noAnswerList'),
+    noAnswerCloseBtn: document.getElementById('noAnswerCloseBtn'),
+    userAnswersExportBtn: document.getElementById('userAnswersExportBtn'),
+    userAnswersImportBtn: document.getElementById('userAnswersImportBtn'),
+    userAnswersInput: document.getElementById('userAnswersInput'),
+    updateBar: document.getElementById('updateBar'),
+    updateBtn: document.getElementById('updateBtn'),
     refreshBtn: document.getElementById('refreshBtn'),
     backupBtn: document.getElementById('backupBtn'),
     restoreBtn: document.getElementById('restoreBtn'),
@@ -44,7 +59,11 @@
     questionView: document.getElementById('questionView'),
     resultView: document.getElementById('resultView'),
     qTestModel: document.getElementById('qTestModel'),
+    qSection: document.getElementById('qSection'),
     qType: document.getElementById('qType'),
+    qUserAnswerBadge: document.getElementById('qUserAnswerBadge'),
+    setCorrectBtn: document.getElementById('setCorrectBtn'),
+    userAnswerPicker: document.getElementById('userAnswerPicker'),
     qNoAnswerBadge: document.getElementById('qNoAnswerBadge'),
     qCounter: document.getElementById('qCounter'),
     timer: document.getElementById('timer'),
@@ -158,6 +177,77 @@
     if (qOrKey.model_range) return `اختبار ${t} — نماذج ${qOrKey.model_range}`;
     return `اختبار ${t}`;
   }
+  // ---------- Section overlay (data/sections_map.json, additive) ----------
+  const REMOVED_SECTIONS = new Set([
+    103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,
+    121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,149
+  ]);
+  const USER_ANSWERS_KEY = 'qudurat_user_answers_v1';
+
+  function sectionMapKey(q) {
+    if (q.test_number === 16) return String(q.model_number) + '-' + String(q.question_number);
+    return String(q.source_question_number);
+  }
+  function sectionInfo(q) {
+    if (!state.sectionMap || !q) return null;
+    const t = (state.sectionMap.tests || []).find(x => x.test_number === q.test_number);
+    if (!t || !t.questions) return null;
+    return t.questions[sectionMapKey(q)] || null;
+  }
+  function isUncertainSection(q) {
+    const info = q && q._sectionInfo;
+    return !info || info.uncertain === true || info.section === null || info.section === undefined;
+  }
+  function sectionNumber(q) {
+    return isUncertainSection(q) ? null : Number(q._sectionInfo.section);
+  }
+  function loadUserAnswers() {
+    try {
+      const raw = localStorage.getItem(USER_ANSWERS_KEY);
+      state.userAnswers = raw ? (JSON.parse(raw) || {}) : {};
+    } catch (e) { state.userAnswers = {}; }
+  }
+  function saveUserAnswers() {
+    try { localStorage.setItem(USER_ANSWERS_KEY, JSON.stringify(state.userAnswers)); } catch (e) { console.warn('user answers save failed', e); }
+  }
+  function applySectionOverlay() {
+    for (const q of state.allQuestions) {
+      const info = sectionInfo(q);
+      q._sectionInfo = info;
+      q._kind = (info && info.kind) || q.type || 'غير مصنف';
+      q._showPassage = !!(info && info.show_passage === true);
+      q._sectionUncertain = isUncertainSection(q);
+      const ua = state.userAnswers[q._id];
+      q._userAnswer = null;
+      // Only fill in-memory answer when the source has no confirmed answer.
+      if (ua && ua.choice && !(typeof q.correct_answer === 'string' && q.correct_answer.trim())) {
+        q.correct_answer = String(ua.choice);
+        q._userAnswer = 'من المستخدم';
+        q.needs_review_for_answer = false;
+      }
+      q._hasAnswer = q.correct_answer !== null && q.correct_answer !== undefined && String(q.correct_answer).trim() !== '';
+    }
+  }
+  async function loadSectionMap() {
+    const sources = ['./sections_map.json', './data/sections_map.json', '/data/sections_map.json'];
+    for (const src of sources) {
+      try {
+        const res = await fetch(src, { cache: 'default' });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data && Array.isArray(data.tests) && data.tests.length) {
+          state.sectionMap = data;
+          return;
+        }
+      } catch (e) { /* try next */ }
+    }
+    state.sectionMap = null;
+  }
+  function sectionLabel(q) {
+    const n = sectionNumber(q);
+    return n == null ? 'القسم غير محدد' : `القسم ${n}`;
+  }
+
   function fmtTime(sec) {
     sec = Math.max(0, Math.floor(sec));
     const m = Math.floor(sec / 60);
@@ -646,11 +736,15 @@
     els.qCounter.textContent = `${pos} / ${total}`;
     els.progressBar.style.width = `${Math.round((pos / total) * 100)}%`;
     els.qTestModel.textContent = testLabel(q);
-    els.qType.textContent = q.type || 'غير مصنف';
-    els.qNoAnswerBadge.classList.toggle('hidden', !!q._hasAnswer);
+    if (els.qSection) els.qSection.textContent = sectionLabel(q);
+    els.qType.textContent = q._kind || q.type || 'غير مصنف';
+    if (els.qUserAnswerBadge) els.qUserAnswerBadge.classList.toggle('hidden', !q._userAnswer);
+    els.qNoAnswerBadge.classList.toggle('hidden', !!q._hasAnswer || !!q._userAnswer);
     els.questionText.textContent = q.question || '(سؤال بدون نص)';
 
-    if (q.passage) {
+    // Passage is shown only when the map explicitly allows it for this question kind.
+    const showPassage = !!(q._showPassage && q.passage);
+    if (showPassage) {
       els.passageBox.classList.remove('hidden');
       els.passageBox.innerHTML = '<span class="passage-label">القطعة:</span>' + esc(q.passage);
     } else {
@@ -658,7 +752,14 @@
       els.passageBox.innerHTML = '';
     }
     if (els.speakPassageBtn) {
-      els.speakPassageBtn.classList.toggle('hidden', !q.passage);
+      els.speakPassageBtn.classList.toggle('hidden', !showPassage);
+    }
+    if (els.setCorrectBtn) {
+      els.setCorrectBtn.classList.toggle('hidden', !!q._hasAnswer || !!q._userAnswer);
+    }
+    if (els.userAnswerPicker) {
+      els.userAnswerPicker.classList.add('hidden');
+      els.userAnswerPicker.innerHTML = '';
     }
 
     renderOptions(q);
@@ -702,7 +803,7 @@
   }
 
   function renderOptions(q) {
-    const a = state.answers[q._id];
+    const a = isBlankReopen(q) ? null : state.answers[q._id];
     const chosen = a ? a.choice : null;
     const showResult = shouldShowResult(q);
 
@@ -740,7 +841,11 @@
     });
   }
 
+  function isBlankReopen(q) {
+    return !!(q && state.blankReopenQids.has(q._id));
+  }
   function shouldShowResult(q) {
+    if (isBlankReopen(q)) return false;
     const a = state.answers[q._id];
     if (!a || a.choice == null) return false;
     if (state.mode === 'learn') return true;
@@ -750,9 +855,16 @@
   }
 
   function renderFeedback(q) {
-    const a = state.answers[q._id];
+    const a = isBlankReopen(q) ? null : state.answers[q._id];
     els.feedbackBox.className = 'feedback hidden';
     els.feedbackBox.innerHTML = '';
+
+    // Reopened from mistakes/review: blank slate, old attempts stay in the log.
+    if (isBlankReopen(q)) {
+      if (els.revealBtn) els.revealBtn.classList.add('hidden');
+      showFeedback('neutral', '<strong>سؤال مفتوح من المراجعة:</strong> ابدأ من جديد بلا إجابة سابقة أو تصحيح. المحاولات القديمة محفوظة في السجل.');
+      return;
+    }
 
     // Flash mode: show reveal button logic
     els.revealBtn.classList.toggle('hidden', state.mode !== 'flash');
@@ -1049,6 +1161,7 @@
     stopSpeak();
     stopTimer();
     hideReviewPage();
+    hideNoAnswerPage();
     state.mode = mode;
     state.questions = questions.slice();
     state.index = Math.min(Math.max(0, startIndex), Math.max(0, state.questions.length - 1));
@@ -1105,8 +1218,8 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v3');
-      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json'];
+      const cache = await caches.open('qudurat-v4');
+      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './sections_map.json', './data/sections_map.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
         if (existing) return;
@@ -1118,6 +1231,59 @@
     }
   }
 
+  function showUpdateBar(worker) {
+    state.updateWorker = worker || state.updateWorker;
+    if (els.updateBar) els.updateBar.classList.remove('hidden');
+    setSaveStatus('تحديث الموقع متوفر — اضغط "تحديث الموقع" فوق.');
+  }
+
+  // Deletes only this app's cache buckets (qudurat-v3, qudurat-v4, ...).
+  // localStorage / progress.json are never touched here.
+  async function clearQuduratCaches() {
+    if (!('caches' in window)) return 0;
+    try {
+      const keys = await caches.keys();
+      const targets = keys.filter(k => String(k).startsWith('qudurat-'));
+      await Promise.all(targets.map(k => caches.delete(k).catch(() => false)));
+      return targets.length;
+    } catch (e) {
+      console.warn('cache clear failed', e);
+      return 0;
+    }
+  }
+
+  function reloadToLatest() {
+    if (state.reloading) return;
+    state.reloading = true;
+    location.reload();
+  }
+
+  async function refreshSiteNow() {
+    if (els.updateBtn) {
+      els.updateBtn.disabled = true;
+      els.updateBtn.textContent = 'جارٍ التحديث...';
+    }
+    await clearQuduratCaches();
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          const installing = reg.installing && reg.installing.state === 'installed' ? reg.installing : null;
+          const worker = state.updateWorker || reg.waiting || installing;
+          if (worker) worker.postMessage({ type: 'SKIP_WAITING' });
+          else {
+            await reg.update().catch(() => {});
+            if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('update activation failed', e);
+    }
+    // If controllerchange does not fire (no SW), fall back to a plain reload.
+    setTimeout(reloadToLatest, 300);
+  }
+
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     const isLocalhost = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
@@ -1125,32 +1291,33 @@
 
     const doRegister = async () => {
       try {
+        const hadController = !!navigator.serviceWorker.controller;
         const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
         console.log('SW registered', reg.scope);
-        // If there's a waiting worker, activate it
-        if (reg.waiting) {
-          try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch {}
-        }
+
+        // A waiting worker means new files are ready. Don't switch pages
+        // automatically; progress is already saved locally.
+        if (reg.waiting) showUpdateBar(reg.waiting);
         reg.addEventListener('updatefound', () => {
           const nw = reg.installing;
           if (!nw) return;
           nw.addEventListener('statechange', () => {
-            if (nw.state === 'installed') {
-              if (navigator.serviceWorker.controller) {
-                setSaveStatus('تم تحديث ملفات الموقع (سيُستخدم بالتحديث القادم).');
-              } else {
-                setSaveStatus('تم حفظ الموقع للعمل بدون إنترنت ✅');
-              }
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+              showUpdateBar(nw);
+            } else if (nw.state === 'installed') {
+              setSaveStatus('تم حفظ الموقع للعمل بدون إنترنت ✅');
             }
           });
         });
 
-        // When controlled, we're offline-ready
-        if (navigator.serviceWorker.controller) {
-          setSaveStatus('جاهز للعمل بدون إنترنت ✅');
-        }
+        if (hadController) setSaveStatus('جاهز للعمل بدون إنترنت ✅');
         navigator.serviceWorker.addEventListener('controllerchange', () => {
           setSaveStatus('جاهز للعمل بدون إنترنت ✅');
+          if (state.updateWorker) {
+            state.updateWorker = null;
+            if (els.updateBar) els.updateBar.classList.add('hidden');
+            reloadToLatest();
+          }
         });
 
         // Ask SW to precache everything now
@@ -1370,12 +1537,13 @@
   function openQuestionById(qid) {
     const q = state.allQuestions.find(x => x._id === qid);
     if (!q) return;
-    const g = getGroups().find(x => x.key === testKey(q));
+    const g = getGroups().find(x => x.questions.some(y => y._id === qid));
     const qs = g ? g.questions : [q];
-    state.selectedTestKey = g ? g.key : testKey(q);
+    state.selectedTestKey = g ? g.key : (sectionNumber(q) != null ? `s${sectionNumber(q)}` : testKey(q));
     renderTestsList(); renderQuestionList();
     const idx = qs.findIndex(x => x._id === qid);
     hideReviewPage();
+    state.blankReopenQids.add(qid);
     startSession('learn', qs, idx >= 0 ? idx : 0);
   }
 
@@ -1391,6 +1559,7 @@
       qs = qs.slice().sort(() => Math.random() - 0.5);
     }
     hideReviewPage();
+    qs.forEach(q => state.blankReopenQids.add(q._id));
     startSession('learn', qs, 0);
     state.session.mode = 'mistakes'; // label for session
     state.session.source = 'mistakes';
@@ -1402,6 +1571,7 @@
   function onChoose(label) {
     const q = currentQuestion();
     if (!q) return;
+    state.blankReopenQids.delete(q._id);
     const a = state.answers[q._id] || {};
     // in test mode after finish, ignore
     if (state.mode === 'test' && state.session?.finished) return;
@@ -1431,6 +1601,75 @@
     renderQuestionList();
     renderQuestion();
     renderReviewPage();
+  }
+
+  function renderUserAnswerPicker(q) {
+    if (!els.userAnswerPicker) return;
+    els.userAnswerPicker.innerHTML = '';
+    if (!q || q._hasAnswer || !q.options.length) {
+      els.userAnswerPicker.classList.add('hidden');
+      return;
+    }
+    q.options.forEach((opt) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `${opt.label} — ${opt.text}`;
+      b.addEventListener('click', () => saveUserAnswer(q, opt.label));
+      els.userAnswerPicker.appendChild(b);
+    });
+    els.userAnswerPicker.classList.remove('hidden');
+  }
+
+  function saveUserAnswer(q, label) {
+    if (!q || q._hasAnswer) return;
+    state.userAnswers[q._id] = { choice: String(label), at: nowIso(), source: 'من المستخدم' };
+    saveUserAnswers();
+    applySectionOverlay();
+    const fresh = state.allQuestions.find(x => x._id === q._id);
+    if (fresh && state.questions[state.index] && state.questions[state.index]._id === q._id) {
+      state.questions[state.index] = fresh;
+    }
+    persistPosition();
+    renderStats();
+    renderTestsList();
+    renderQuestionList();
+    renderQuestion();
+  }
+
+  function exportUserAnswers() {
+    const payload = {
+      app: 'qudurat-user-answers', version: 1, exportedAt: nowIso(),
+      note: 'إجابات حددها المستخدم على هذا الجهاز فقط — لا تُكتب إلى questions.json',
+      user_answers: state.userAnswers || {},
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `qudurat-user-answers-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
+  }
+
+  async function importUserAnswers(file) {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const incoming = data && (data.user_answers || data.answers);
+      if (!incoming || typeof incoming !== 'object') throw new Error('الملف لا يحتوي على إجابات المستخدم');
+      let n = 0;
+      for (const [qid, v] of Object.entries(incoming)) {
+        const choice = v && (v.choice ?? v.answer ?? v.label);
+        if (!qid || choice == null || state.userAnswers[qid]) continue; // additive: never replace existing
+        state.userAnswers[qid] = { choice: String(choice), at: (v && v.at) || nowIso(), source: 'من المستخدم' };
+        n++;
+      }
+      saveUserAnswers();
+      applySectionOverlay();
+      renderStats(); renderTestsList(); renderQuestionList(); renderQuestion();
+      alert(`تم استيراد ${n} إجابة جديدة من المستخدم. إجاباتك الحالية وتقدمك لم يتغيرا.`);
+    } catch (e) {
+      alert('تعذر استيراد الملف: ' + (e.message || e));
+    }
   }
 
   function toggleUnsureForCurrent() {
@@ -1552,6 +1791,7 @@
       alert('ما فيه أخطاء تراجعها في هذه الجلسة (أو الأسئلة بدون إجابة مؤكدة).');
       return;
     }
+    wrongQs.forEach(q => state.blankReopenQids.add(q._id));
     startSession('learn', wrongQs, 0);
   }
 
@@ -1559,6 +1799,8 @@
     stopTimer();
     stopSpeak();
     hideReviewPage();
+    if (els.noAnswerPanel) els.noAnswerPanel.style.display = 'none';
+    if (els.questionListPanel) els.questionListPanel.style.display = '';
     els.questionView.classList.add('hidden');
     els.resultView.classList.add('hidden');
     els.emptyState.classList.remove('hidden');
@@ -1581,8 +1823,13 @@
       // fallback: first unanswered
       const first = firstUnanswered();
       if (first) {
-        selectTest(testKey(first.q));
-        startSession('learn', getGroups().find(g => g.key === testKey(first.q)).questions, first.index);
+        const g = getGroups().find(x => x.questions.some(y => y._id === first.q._id));
+        if (g) {
+          state.selectedTestKey = g.key;
+          renderTestsList();
+          renderQuestionList();
+          startSession('learn', g.questions, first.index);
+        }
       } else {
         alert('ما فيه موضع محفوظ بعد. اختر اختبارًا للبدء.');
       }
@@ -1592,7 +1839,8 @@
     const byId = new Map(state.allQuestions.map(q => [q._id, q]));
     const qs = pos.questionIds.map(id => byId.get(id)).filter(Boolean);
     if (!qs.length) { alert('الموضع المحفوظ لا يطابق الأسئلة الحالية.'); return; }
-    state.selectedTestKey = pos.testKey || (qs[0] ? testKey(qs[0]) : null);
+    const g0 = qs[0] ? getGroups().find(x => x.questions.some(y => y._id === qs[0]._id)) : null;
+    state.selectedTestKey = g0 ? g0.key : (pos.testKey || (qs[0] ? testKey(qs[0]) : null));
     renderTestsList();
     renderQuestionList();
     startSession(pos.mode || 'learn', qs, Math.min(pos.index || 0, qs.length - 1));
@@ -1609,7 +1857,7 @@
       const a = state.answers[q._id];
       if (!a || a.choice == null) {
         // find index within its group
-        const g = getGroups().find(x => x.key === testKey(q));
+        const g = getGroups().find(x => x.questions.some(y => y._id === q._id));
         const idx = g ? g.questions.findIndex(x => x._id === q._id) : 0;
         return { q, index: Math.max(0, idx) };
       }
@@ -1632,6 +1880,7 @@
         const arr = Array.isArray(data) ? data : (Array.isArray(data.questions) ? data.questions : []);
         if (!arr.length) { lastErr = new Error('ملف الأسئلة فارغ: ' + src); continue; }
         state.allQuestions = arr.map(normalizeQuestion);
+        applySectionOverlay();
         loaded = true;
         break;
       } catch (e) { lastErr = e; }
@@ -1644,24 +1893,119 @@
     }
   }
 
+  // Grouping uses the map's section when known. For questions the map marks
+  // uncertain, it keeps the earlier boundary only for browsing (never as a
+  // displayed section number), so unclear rows stay where the user had them.
+  function groupingInfo(q) {
+    const sec = sectionNumber(q);
+    if (sec != null) {
+      return { section: sec, label: `القسم ${sec}`, outside: REMOVED_SECTIONS.has(sec), key: `s${sec}`, uncertain: false };
+    }
+    if (q.test_number === 15) {
+      // Earlier preserved boundary: test 15's last 6 questions are outside.
+      const outside = Number(q.question_number) >= 61;
+      return {
+        section: outside ? 149 : 141,
+        label: `اختبار 15 — أقسام غير محددة`,
+        outside,
+        key: `t15-unknown-${outside ? 'outside' : 'kept'}`,
+        uncertain: true,
+      };
+    }
+    const anchor = state.allQuestions.find(x => x.test_number === q.test_number && sectionNumber(x) != null);
+    if (anchor) {
+      const aSec = sectionNumber(anchor);
+      return {
+        section: aSec,
+        label: `القسم ${aSec}`,
+        outside: REMOVED_SECTIONS.has(aSec),
+        key: `s${aSec}`,
+        uncertain: true,
+      };
+    }
+    return {
+      section: null,
+      label: `اختبار ${q.test_number} — أقسام غير محددة`,
+      outside: false,
+      key: `t${q.test_number}-unknown`,
+      uncertain: true,
+    };
+  }
+
   function getGroups() {
     const map = new Map();
     for (const q of state.allQuestions) {
-      const k = testKey(q);
-      if (!map.has(k)) map.set(k, { key: k, label: testLabel(q), questions: [], test: q._test, model: q._model, range: q.model_range || null });
-      map.get(k).questions.push(q);
+      const info = groupingInfo(q);
+      if (!map.has(info.key)) {
+        map.set(info.key, {
+          key: info.key,
+          label: info.label,
+          questions: [],
+          test: q._test,
+          section: info.section,
+          model: q._model,
+          range: q.model_range || null,
+          outside: !!info.outside,
+          uncertain: !!info.uncertain,
+        });
+      }
+      map.get(info.key).questions.push(q);
     }
     const groups = Array.from(map.values());
     groups.sort((a,b) => {
+      if (a.outside !== b.outside) return a.outside ? 1 : -1;
       const ta = Number(a.test ?? 999), tb = Number(b.test ?? 999);
       if (ta !== tb) return ta - tb;
-      const ma = Number(a.model ?? 999), mb = Number(b.model ?? 999);
-      if (ma !== mb) return ma - mb;
-      return String(a.range||'').localeCompare(String(b.range||''), 'ar');
+      const sa = Number(a.section ?? 999999), sb = Number(b.section ?? 999999);
+      if (sa !== sb) return sa - sb;
+      return String(a.key).localeCompare(String(b.key));
     });
     // sort questions inside by question_number
     for (const g of groups) g.questions.sort((a,b)=>(Number(a.question_number??999999)-Number(b.question_number??999999)));
     return groups;
+  }
+
+  function renderTestsList() {
+    const groups = getGroups();
+    const kept = groups.filter(g => !g.outside);
+    const outside = groups.filter(g => g.outside);
+    if (!groups.length) {
+      if (els.testsList) els.testsList.innerHTML = '<div class="muted small">لا توجد أسئلة.</div>';
+      if (els.outsideTestsList) els.outsideTestsList.innerHTML = '';
+      return;
+    }
+    const htmlFor = (g) => {
+      const answered = g.questions.filter(q => state.answers[q._id] && state.answers[q._id].choice != null).length;
+      const active = state.selectedTestKey === g.key ? 'active' : '';
+      return `
+        <button class="test-item ${active}" data-test-key="${esc(g.key)}">
+          <span class="test-item-title">${esc(g.label)}</span>
+          <span class="test-item-meta">${answered}/${g.questions.length}</span>
+        </button>`;
+    };
+    if (els.testsList) els.testsList.innerHTML = kept.map(htmlFor).join('');
+    if (els.outsideTestsList) {
+      const seenTests = new Set();
+      els.outsideTestsList.innerHTML = outside.map(g => {
+        const t = Number(g.test);
+        let alert = '';
+        if (!seenTests.has(t)) {
+          seenTests.add(t);
+          const secs = outside.filter(x => Number(x.test) === t).map(x => Number(x.section)).filter(n => Number.isFinite(n));
+          const min = Math.min(...secs), max = Math.max(...secs);
+          if (Number.isFinite(min) && Number.isFinite(max)) {
+            alert = `<div class="group-alert">هذا الاختبار فيه أقسام من ${min} إلى ${max}، والأقسام الزايدة طلعت من الأكثر تكراراً</div>`;
+          }
+        }
+        return alert + htmlFor(g);
+      }).join('');
+    }
+    els.testsList?.querySelectorAll('[data-test-key]').forEach(btn => {
+      btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
+    });
+    els.outsideTestsList?.querySelectorAll('[data-test-key]').forEach(btn => {
+      btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
+    });
   }
 
   function renderStats() {
@@ -1678,26 +2022,6 @@
     if (els.statCorrect) els.statCorrect.textContent = String(correct);
     if (els.statNoAnswer) els.statNoAnswer.textContent = String(noAnswer);
     if (els.globalProgressPill) els.globalProgressPill.textContent = `${answered} / ${total} مُجاب`;
-  }
-
-  function renderTestsList() {
-    const groups = getGroups();
-    if (!groups.length) {
-      els.testsList.innerHTML = '<div class="muted small">لا توجد اختبارات.</div>';
-      return;
-    }
-    els.testsList.innerHTML = groups.map(g => {
-      const answered = g.questions.filter(q => state.answers[q._id] && state.answers[q._id].choice != null).length;
-      const active = state.selectedTestKey === g.key ? 'active' : '';
-      return `
-        <button class="test-item ${active}" data-test-key="${esc(g.key)}">
-          <span class="test-item-title">${esc(g.label)}</span>
-          <span class="test-item-meta">${answered}/${g.questions.length}</span>
-        </button>`;
-    }).join('');
-    els.testsList.querySelectorAll('[data-test-key]').forEach(btn => {
-      btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
-    });
   }
 
   function renderQuestionList() {
@@ -1724,7 +2048,7 @@
         <button class="q-list-item ${active}" data-qid="${esc(q._id)}">
           <div class="qli-top">
             <span class="qli-num">سؤال ${esc(q.question_number ?? '؟')}</span>
-            <span class="qli-type">${esc(q.type || 'غير مصنف')}</span>
+            <span class="qli-type">${esc(sectionLabel(q))} · ${esc(q._kind || q.type || 'غير مصنف')}</span>
           </div>
           <div class="qli-text">${esc(q.question || '')}</div>
           <div class="qli-status">${status}${rev}</div>
@@ -1743,6 +2067,7 @@
 
   function selectTest(key) {
     hideReviewPage();
+    hideNoAnswerPage();
     state.selectedTestKey = key;
     const group = getGroups().find(g => g.key === key);
     state.filteredByTest = group ? group.questions : [];
@@ -1756,6 +2081,52 @@
       startSession(state.mode, group.questions, 0);
     }
   }
+
+  function showNoAnswerPage() {
+    hideReviewPage();
+    els.questionView.classList.add('hidden');
+    els.resultView.classList.add('hidden');
+    els.emptyState.classList.add('hidden');
+    if (els.questionListPanel) els.questionListPanel.style.display = 'none';
+    if (els.noAnswerPanel) els.noAnswerPanel.style.display = '';
+    renderNoAnswerPage();
+  }
+  function hideNoAnswerPage() {
+    if (els.noAnswerPanel) els.noAnswerPanel.style.display = 'none';
+    if (els.questionListPanel) els.questionListPanel.style.display = '';
+  }
+  function renderNoAnswerPage() {
+    if (!els.noAnswerList) return;
+    const byTest = new Map();
+    for (const q of state.allQuestions) {
+      const t = q.test_number ?? '؟';
+      if (!byTest.has(t)) byTest.set(t, { all: [], missing: [] });
+      byTest.get(t).all.push(q);
+      if (!q._hasAnswer && !q._userAnswer) byTest.get(t).missing.push(q);
+    }
+    const entries = Array.from(byTest.entries()).sort((a,b) => Number(a[0]) - Number(b[0]));
+    const total = entries.reduce((s,e) => s + e[1].missing.length, 0);
+    els.noAnswerList.innerHTML = `<div class="muted small" style="margin-bottom:8px">الإجمالي: ${total} سؤال</div>` + (entries.length ? entries.map(([t, v]) => `
+      <button class="test-item" data-no-answer-test="${esc(t)}">
+        <span class="test-item-title">اختبار ${esc(t)}</span>
+        <span class="test-item-meta">${v.missing.length} من ${v.all.length}</span>
+      </button>`).join('') : '<div class="muted">لا توجد أسئلة محمّلة.</div>');
+    els.noAnswerList.querySelectorAll('[data-no-answer-test]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const t = Number(btn.getAttribute('data-no-answer-test'));
+        const qs = state.allQuestions.filter(q => q.test_number === t && !q._hasAnswer && !q._userAnswer);
+        if (!qs.length) {
+          alert('لا توجد أسئلة بدون إجابة مؤكدة في هذا الاختبار.');
+          return;
+        }
+        hideNoAnswerPage();
+        startSession('learn', qs, 0);
+        els.pageTitle.textContent = `بدون إجابة مؤكدة — اختبار ${t}`;
+        els.pageSubtitle.textContent = `${qs.length} سؤال للمذاكرة بدون تصحيح.`;
+      });
+    });
+  }
+
   // ---------- Events ----------
   function bindEvents() {
     els.continueBtn.addEventListener('click', continueWhereLeft);
@@ -1874,6 +2245,23 @@
     if (els.markReviewBtn) els.markReviewBtn.addEventListener('click', toggleManualReviewForCurrent);
     if (els.removeReviewBtn) els.removeReviewBtn.addEventListener('click', removeCurrentFromMistakes);
     if (els.reviewPageBtn) els.reviewPageBtn.addEventListener('click', () => { showReviewPage(); });
+    if (els.noAnswerBtn) els.noAnswerBtn.addEventListener('click', showNoAnswerPage);
+    if (els.noAnswerCloseBtn) els.noAnswerCloseBtn.addEventListener('click', () => { hideNoAnswerPage(); showEmpty(); });
+    if (els.userAnswersExportBtn) els.userAnswersExportBtn.addEventListener('click', exportUserAnswers);
+    if (els.userAnswersImportBtn && els.userAnswersInput) {
+      els.userAnswersImportBtn.addEventListener('click', () => els.userAnswersInput.click());
+      els.userAnswersInput.addEventListener('change', async (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        try { await importUserAnswers(f); }
+        finally { e.target.value = ''; }
+      });
+    }
+    if (els.setCorrectBtn) els.setCorrectBtn.addEventListener('click', () => {
+      const q = currentQuestion();
+      if (q) renderUserAnswerPicker(q);
+    });
+    if (els.updateBtn) els.updateBtn.addEventListener('click', refreshSiteNow);
     if (els.startReviewSessionBtn) els.startReviewSessionBtn.addEventListener('click', startMistakesSessionFromSelection);
     if (els.reviewFilterReason) els.reviewFilterReason.addEventListener('change', renderReviewPage);
     if (els.reviewFilterTest) els.reviewFilterTest.addEventListener('change', renderReviewPage);
@@ -1971,6 +2359,8 @@
   async function init() {
     bindEvents();
     initTTS();
+    try { await loadSectionMap(); } catch (e) { console.warn('section map load failed', e); }
+    loadUserAnswers();
     try {
       await loadQuestions();
     } catch (e) {

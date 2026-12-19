@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qudurat-v3';
+const CACHE_NAME = 'qudurat-v4';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ const CORE_ASSETS = [
   './manifest.webmanifest',
   './questions.json',
   './data/questions.json',
+  './sections_map.json',
+  './data/sections_map.json',
   './icon.svg'
 ];
 
@@ -29,10 +31,9 @@ async function precacheAll() {
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil((async () => {
-    await precacheAll();
-    await self.skipWaiting();
-  })());
+  // Keep the new worker waiting so the page can offer a safe update button.
+  // User progress lives in localStorage, so activating it never clears data.
+  event.waitUntil(precacheAll());
 });
 
 self.addEventListener('activate', (event) => {

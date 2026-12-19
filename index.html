@@ -29,14 +29,25 @@
       <div class="side-actions">
         <button id="continueBtn" class="btn primary block">كمّل من حيث وقفت</button>
         <button id="reviewPageBtn" class="btn ghost block">📌 منطقة الأخطاء</button>
+        <button id="noAnswerBtn" class="btn ghost block">بدون إجابة مؤكدة</button>
         <button id="refreshBtn" class="btn ghost block">تحديث الأسئلة</button>
       </div>
 
       <div class="side-section">
-        <div class="side-title">الاختبارات</div>
+        <div class="side-title">الأقسام</div>
         <div id="testsList" class="tests-list">
           <div class="muted small">جارٍ تحميل الأسئلة...</div>
         </div>
+        <div class="outside-divider">
+          <span>خارج الأكثر تكراراً</span>
+        </div>
+        <div id="outsideTestsList" class="tests-list outside-list"></div>
+      </div>
+
+      <div class="side-section side-footer">
+        <button id="userAnswersExportBtn" class="btn ghost block small-btn">تصدير إجاباتي (JSON)</button>
+        <button id="userAnswersImportBtn" class="btn ghost block small-btn">استيراد إجاباتي</button>
+        <input id="userAnswersInput" type="file" accept="application/json,.json" class="hidden">
       </div>
 
       <div class="side-section side-footer">
@@ -44,11 +55,16 @@
         <button id="restoreBtn" class="btn ghost block small-btn">استيراد نسخة احتياطية</button>
         <input id="restoreInput" type="file" accept="application/json,.json" class="hidden">
         <div class="muted tiny" id="saveStatus">التقدم يُحفظ على هذا الجهاز</div>
+        <div class="muted tiny">النسخة المعروضة: <strong>v4</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
         <div class="muted tiny">للاستخدام بدون نت: افتح الموقع مرة وهو متصل، ثم من المتصفح اختر "تثبيت/Install" أو "إضافة للشاشة الرئيسية". بعدها يفتح بدون نت.</div>
       </div>
     </aside>
 
     <main class="main">
+      <div id="updateBar" class="update-bar hidden">
+        <span><strong>تحديث الموقع متوفر</strong> — سيُمسح الكاش القديم والجديد فقط، وتقدمك محفوظ.</span>
+        <button id="updateBtn" class="btn small-btn update-btn">تحديث الموقع</button>
+      </div>
       <header class="topbar">
         <div>
           <div class="eyebrow">منصة شخصية محلية</div>
@@ -104,7 +120,9 @@
             <div class="q-top">
               <div class="q-meta">
                 <span class="badge" id="qTestModel">اختبار - نموذج</span>
+                <span class="badge quiet" id="qSection">القسم غير محدد</span>
                 <span class="badge soft" id="qType">النوع</span>
+                <span class="badge user hidden" id="qUserAnswerBadge">من المستخدم</span>
                 <span class="badge warn hidden" id="qNoAnswerBadge">بدون إجابة مؤكدة</span>
               </div>
               <div class="q-progress">
@@ -119,6 +137,7 @@
             <div class="question-text" id="questionText"></div>
 
             <div class="options" id="optionsList"></div>
+            <div id="userAnswerPicker" class="user-answer-picker hidden"></div>
 
             <div id="feedbackBox" class="feedback hidden"></div>
 
@@ -131,6 +150,7 @@
                 <button id="removeReviewBtn" class="btn ghost danger-ghost hidden">شيله من الأخطاء</button>
                 <button id="speakBtn" class="btn ghost">🔊 اقرأ (W)</button>
                 <button id="speakPassageBtn" class="btn ghost hidden">اقرأ القطعة</button>
+                <button id="setCorrectBtn" class="btn ghost hidden">حدد الإجابة الصحيحة</button>
                 <button id="revealBtn" class="btn ghost hidden">أظهر الجواب</button>
                 <button id="endSessionBtn" class="btn ghost danger-ghost">إنهاء الجلسة</button>
               </div>
@@ -246,6 +266,19 @@
           <div id="questionList" class="question-list">
             <div class="muted">اختر اختبارًا من الشريط الجانبي.</div>
           </div>
+        </div>
+      </section>
+
+      <section class="panel" id="noAnswerPanel" style="display:none">
+        <div class="panel-head">
+          <div>
+            <h3>بدون إجابة مؤكدة</h3>
+            <p class="muted small">عدد الأسئلة التي لا تعرف إجابتها بعد، لكل اختبار. اضغط على اختبار لفتحها.</p>
+          </div>
+          <button id="noAnswerCloseBtn" class="btn ghost small-btn">رجوع</button>
+        </div>
+        <div class="panel-body">
+          <div id="noAnswerList" class="question-list"></div>
         </div>
       </section>
     </main>
