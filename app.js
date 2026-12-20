@@ -1232,7 +1232,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v5');
+      const cache = await caches.open('qudurat-v6');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './sections_map.json', './data/sections_map.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
@@ -1402,7 +1402,7 @@
     if (els.reviewCountInfo) els.reviewCountInfo.textContent = `${entries.length} سؤال`;
 
     const tests = Array.from(new Map(entries.map(e => [testKey(e.q), testLabel(e.q)])).entries()).sort((a,b)=>a[1].localeCompare(b[1],'ar'));
-    const types = Array.from(new Set(entries.map(e => e.q.type || 'غير مصنف'))).sort((a,b)=>a.localeCompare(b,'ar'));
+    const types = Array.from(new Set(entries.map(e => e.q._kind || e.q.type || 'غير مصنف'))).sort((a,b)=>a.localeCompare(b,'ar'));
     if (els.reviewFilterTest) {
       const cur = els.reviewFilterTest.value || 'all';
       els.reviewFilterTest.innerHTML = '<option value="all">كل الاختبارات</option>' + tests.map(([k,l])=>`<option value="${esc(k)}">${esc(l)}</option>`).join('');
@@ -1436,7 +1436,7 @@
           <div class="qli-top">
             <label class="mistake-check"><input type="checkbox" data-select-qid="${esc(q._id)}" ${checked ? 'checked' : ''}> <span>حدد</span></label>
             <span class="qli-num">${esc(testLabel(q))} — سؤال ${esc(q.question_number ?? '؟')}</span>
-            <span class="qli-type">${esc(q.type || 'غير مصنف')}</span>
+            <span class="qli-type">${esc(sectionLabel(q))} · ${esc(q._kind || q.type || 'غير مصنف')}</span>
           </div>
           <div class="qli-text">${esc(q.question || '')}</div>
           <div class="qli-status">
@@ -1505,7 +1505,7 @@
     const lastF = els.reviewFilterLastResult?.value || 'all';
     return entries.filter(e => {
       if (testF !== 'all' && testKey(e.q) !== testF) return false;
-      if (typeF !== 'all' && (e.q.type || 'غير مصنف') !== typeF) return false;
+      if (typeF !== 'all' && (e.q._kind || e.q.type || 'غير مصنف') !== typeF) return false;
       if (reasonF === 'wrong' && !e.m.reasons?.wrong) return false;
       if (reasonF === 'unsure' && !e.m.reasons?.unsure) return false;
       if (reasonF === 'manual' && !e.m.reasons?.manual) return false;
