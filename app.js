@@ -133,9 +133,13 @@
   function hasCorrect(q) {
     return q && typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '' && !q.needs_review_for_answer;
   }
+  function isNewSet(q) {
+    return !!(q && q._set === 'new');
+  }
   function normalizeQuestion(raw) {
     const q = { ...raw };
     q._id = uid(q);
+    q._set = (raw.set === 'new' || String(q._id).startsWith('new-')) ? 'new' : 'old';
     q.type = q.type || 'غير مصنف';
     q.options = Array.isArray(q.options) ? q.options.map(o => ({
       label: String(o.label ?? '').trim(),
@@ -144,15 +148,26 @@
     // normalize correct answer: keep as-is label if present
     if (q.correct_answer === undefined) q.correct_answer = null;
     if (q.correct_answer === '') q.correct_answer = null;
-    // treat as no-answer when null
-    q._hasAnswer = q.correct_answer !== null && q.correct_answer !== undefined;
+    // Snapshot the source answer once so the additive overlay can be re-applied safely.
+    q._sourceCorrectAnswer = (typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '') ? q.correct_answer.trim() : null;
+    q._sourceNeedsReview = !!raw.needs_review_for_answer;
+    // treat as no-answer when null / needs review
+    q._hasAnswer = q._sourceCorrectAnswer !== null && !q._sourceNeedsReview;
     // derive test/model labels
     q._test = q.test_number ?? null;
     q._model = q.model_number ?? null;
     q.model_range = q.model_range ?? null;
+    if (q._set === 'new') {
+      q.batch_key = q.batch_key || 'new-b1';
+      q.batch_label = q.batch_label || 'أسئلة جديدة';
+      q.batch_index = Number(q.batch_index ?? 1) || 1;
+      q.global_order = Number(q.global_order ?? 0) || 0;
+      q.section_name = q.section_name || '';
+    }
     return q;
   }
   function testKey(q) {
+    if (isNewSet(q)) return q.batch_key || 'new-b1';
     const range = q.model_range || q._model_range;
     if (q._model != null) return `t${q._test ?? 'x'}-m${q._model}`;
     if (range) return `t${q._test ?? 'x'}-r${range}`;
@@ -160,6 +175,11 @@
   }
   function testLabel(qOrKey, qObj) {
     if (typeof qOrKey === 'string') {
+      if (qOrKey.startsWith('new-b')) {
+        const found = (state.allQuestions || []).find(x => isNewSet(x) && (x.batch_key || 'new-b1') === qOrKey);
+        if (found && found.batch_label) return found.batch_label;
+        return 'أسئلة جديدة';
+      }
       const mr = qOrKey.match(/^t(.+)-m(.+)$/);
       if (mr) {
         const t = mr[1] === 'x' ? '؟' : mr[1];
@@ -171,6 +191,7 @@
       if (rr) return `اختبار ${rr[1]} — نماذج ${rr[2]}`;
       return 'اختبار';
     }
+    if (isNewSet(qOrKey)) return qOrKey.batch_label || 'أسئلة جديدة';
     const t = qOrKey._test ?? '؟';
     if (qOrKey._model != null) return `اختبار ${t} — نموذج ${qOrKey._model}`;
     if (qOrKey.model_range) return `اختبار ${t} — نماذج ${qOrKey.model_range}`;
@@ -211,20 +232,34 @@
   }
   function applySectionOverlay() {
     for (const q of state.allQuestions) {
-      const info = sectionInfo(q);
-      q._sectionInfo = info;
-      q._kind = (info && info.kind) || q.type || 'غير مصنف';
-      q._showPassage = !!(info && info.show_passage === true);
-      q._sectionUncertain = isUncertainSection(q);
+      if (isNewSet(q)) {
+        // New set: names come from the source, no section numbers or kinds are guessed.
+        q._sectionInfo = null;
+        q._kind = q.type || 'غير مصنف';
+        q._showPassage = !!q.passage;
+        q._sectionUncertain = !q.section_name;
+      } else {
+        const info = sectionInfo(q);
+        q._sectionInfo = info;
+        q._kind = (info && info.kind) || q.type || 'غير مصنف';
+        q._showPassage = !!(info && info.show_passage === true);
+        q._sectionUncertain = isUncertainSection(q);
+      }
+      const sourceConfirmed = !!q._sourceCorrectAnswer && !q._sourceNeedsReview;
       const ua = state.userAnswers[q._id];
       q._userAnswer = null;
+      q.correct_answer = sourceConfirmed ? q._sourceCorrectAnswer : null;
+      q.needs_review_for_answer = !sourceConfirmed;
       // Only fill in-memory answer when the source has no confirmed answer.
-      if (ua && ua.choice && !(typeof q.correct_answer === 'string' && q.correct_answer.trim())) {
-        q.correct_answer = String(ua.choice);
-        q._userAnswer = 'من المستخدم';
-        q.needs_review_for_answer = false;
+      if (!sourceConfirmed && ua && ua.choice) {
+        const choice = String(ua.choice).trim();
+        if (!q.options.length || q.options.some(o => o.label === choice)) {
+          q.correct_answer = choice;
+          q._userAnswer = 'من المستخدم';
+          q.needs_review_for_answer = false;
+        }
       }
-      q._hasAnswer = q.correct_answer !== null && q.correct_answer !== undefined && String(q.correct_answer).trim() !== '';
+      q._hasAnswer = typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '' && !q.needs_review_for_answer;
     }
   }
   async function loadSectionMap() {
@@ -243,6 +278,7 @@
     state.sectionMap = null;
   }
   function sectionLabel(q) {
+    if (isNewSet(q)) return (q && q.section_name) ? q.section_name : 'القسم غير محدد';
     const n = sectionNumber(q);
     return n == null ? 'القسم غير محدد' : `القسم ${n}`;
   }
@@ -251,6 +287,7 @@
   // every UI path. Nothing is deleted from questions.json / progress.
   function isHiddenQuestion(q) {
     if (!q) return false;
+    if (isNewSet(q)) return false; // new set is always visible below the old kept questions
     const sec = sectionNumber(q);
     if (sec != null) return REMOVED_SECTIONS.has(sec);
     // Test 15 is fully uncertain in the map; keep the earlier browsing boundary:
@@ -754,7 +791,8 @@
     els.qType.textContent = q._kind || q.type || 'غير مصنف';
     if (els.qUserAnswerBadge) els.qUserAnswerBadge.classList.toggle('hidden', !q._userAnswer);
     els.qNoAnswerBadge.classList.toggle('hidden', !!q._hasAnswer || !!q._userAnswer);
-    els.questionText.textContent = q.question || '(سؤال بدون نص)';
+    const qText = (q.question && String(q.question).trim()) ? q.question : 'نص السؤال غير موجود في المصدر';
+    els.questionText.textContent = qText;
 
     // Passage is shown only when the map explicitly allows it for this question kind.
     const showPassage = !!(q._showPassage && q.passage);
@@ -769,7 +807,7 @@
       els.speakPassageBtn.classList.toggle('hidden', !showPassage);
     }
     if (els.setCorrectBtn) {
-      els.setCorrectBtn.classList.toggle('hidden', !!q._hasAnswer || !!q._userAnswer);
+      els.setCorrectBtn.classList.toggle('hidden', !!q._hasAnswer || !!q._userAnswer || !q.options.length);
     }
     if (els.userAnswerPicker) {
       els.userAnswerPicker.classList.add('hidden');
@@ -868,6 +906,10 @@
     return false;
   }
 
+  function noAnswerNote(q) {
+    return q && q.answer_note ? ` <span class="muted">(${esc(q.answer_note)})</span>` : '';
+  }
+
   function renderFeedback(q) {
     const a = isBlankReopen(q) ? null : state.answers[q._id];
     els.feedbackBox.className = 'feedback hidden';
@@ -887,7 +929,7 @@
       els.revealBtn.textContent = revealed ? 'إخفاء الجواب' : 'أظهر الجواب';
       if (!revealed) return;
       if (!q._hasAnswer) {
-        showFeedback('neutral', '<strong>لا توجد إجابة مؤكدة</strong> لهذا السؤال في المصدر. راجعه يدويًا عند توفر الإجابة.');
+        showFeedback('neutral', `<strong>لا توجد إجابة مؤكدة</strong> لهذا السؤال في المصدر.${noAnswerNote(q)} راجعه يدويًا عند توفر الإجابة.`);
       } else {
         showFeedback('neutral', `<strong>الإجابة الصحيحة:</strong> ${esc(q.correct_answer)}${q.correct_evidence ? ` <span class="muted">(${esc(q.correct_evidence)})</span>` : ''}`);
       }
@@ -896,7 +938,7 @@
 
     if (!a || a.choice == null) {
       if (!q._hasAnswer) {
-        showFeedback('neutral', '<strong>تنبيه:</strong> هذا السؤال بدون إجابة صحيحة مؤكدة. يمكنك مذاكرته، لكن لن يتم تصحيحه.');
+        showFeedback('neutral', `<strong>تنبيه:</strong> هذا السؤال بدون إجابة صحيحة مؤكدة.${noAnswerNote(q)} يمكنك مذاكرته، لكن لن يتم تصحيحه.`);
       }
       return;
     }
@@ -908,7 +950,7 @@
 
     // learn mode or finished test
     if (!q._hasAnswer) {
-      showFeedback('neutral', `<strong>تم حفظ اختيارك (${esc(a.choice)}).</strong> هذا السؤال بدون إجابة مؤكدة في المصدر، لذلك لا يوجد تصحيح.`);
+      showFeedback('neutral', `<strong>تم حفظ اختيارك (${esc(a.choice)}).</strong> هذا السؤال بدون إجابة مؤكدة في المصدر، لذلك لا يوجد تصحيح.${noAnswerNote(q)}`);
       return;
     }
 
@@ -1232,8 +1274,8 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v6');
-      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './sections_map.json', './data/sections_map.json'];
+      const cache = await caches.open('qudurat-v7');
+      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
         if (existing) return;
@@ -1438,7 +1480,7 @@
             <span class="qli-num">${esc(testLabel(q))} — سؤال ${esc(q.question_number ?? '؟')}</span>
             <span class="qli-type">${esc(sectionLabel(q))} · ${esc(q._kind || q.type || 'غير مصنف')}</span>
           </div>
-          <div class="qli-text">${esc(q.question || '')}</div>
+          <div class="qli-text">${esc((q.question && String(q.question).trim()) ? q.question : 'نص السؤال غير موجود في المصدر')}</div>
           <div class="qli-status">
             <span class="status-bad">سبب: ${esc(why)}</span>
             <span class="muted tiny">محاولات ${stats.total} · صح ${stats.correct} · غلط ${stats.wrong}</span>
@@ -1881,11 +1923,8 @@
 
 
   // ---------- Data / UI helpers ----------
-  async function loadQuestions() {
-    // Works for local python server AND static hosting (GitHub Pages/Netlify) AND offline (service worker/cache).
-    const sources = ['./questions.json', './data/questions.json', '/data/questions.json', '/api/questions'];
+  async function fetchQuestionArray(sources) {
     let lastErr = null;
-    let loaded = false;
     for (const src of sources) {
       try {
         const res = await fetch(src, { cache: (src.startsWith('/api') ? 'no-store' : 'default') });
@@ -1893,13 +1932,24 @@
         const data = await res.json();
         const arr = Array.isArray(data) ? data : (Array.isArray(data.questions) ? data.questions : []);
         if (!arr.length) { lastErr = new Error('ملف الأسئلة فارغ: ' + src); continue; }
-        state.allQuestions = arr.map(normalizeQuestion);
-        applySectionOverlay();
-        loaded = true;
-        break;
+        return arr;
       } catch (e) { lastErr = e; }
     }
-    if (!loaded) throw (lastErr || new Error('تعذر تحميل الأسئلة'));
+    throw (lastErr || new Error('تعذر تحميل الأسئلة'));
+  }
+
+  async function loadQuestions() {
+    // Works for local python server AND static hosting (GitHub Pages/Netlify) AND offline (service worker/cache).
+    // Old kept questions stay first; new_questions.json is appended below them (additive, optional if missing).
+    const oldArr = await fetchQuestionArray(['./questions.json', './data/questions.json', '/data/questions.json', '/api/questions']);
+    let newArr = [];
+    try {
+      newArr = await fetchQuestionArray(['./new_questions.json', './data/new_questions.json', '/data/new_questions.json']);
+    } catch (e) {
+      console.warn('new_questions.json not loaded:', e);
+    }
+    state.allQuestions = oldArr.map(normalizeQuestion).concat(newArr.map(normalizeQuestion));
+    applySectionOverlay();
     // rebuild filteredByTest reference
     if (state.selectedTestKey) {
       const g = getGroups().find(x => x.key === state.selectedTestKey);
@@ -1909,6 +1959,7 @@
 
   // Original order restored: each file/test (its 10 sections) stays together.
   // Hidden outside sections are filtered out before grouping.
+  // New set groups are appended below all old kept groups.
   function getGroups() {
     const map = new Map();
     for (const q of visibleQuestions()) {
@@ -1920,18 +1971,29 @@
         test: q._test,
         model: q._model,
         range: q.model_range || null,
+        isNew: isNewSet(q),
+        batch: isNewSet(q) ? Number(q.batch_index ?? 999) : null,
       });
       map.get(k).questions.push(q);
     }
     const groups = Array.from(map.values());
     groups.sort((a,b) => {
+      if (!!a.isNew !== !!b.isNew) return a.isNew ? 1 : -1;
+      if (a.isNew) {
+        const ba = Number(a.batch ?? 999), bb = Number(b.batch ?? 999);
+        if (ba !== bb) return ba - bb;
+        return String(a.label || '').localeCompare(String(b.label || ''), 'ar');
+      }
       const ta = Number(a.test ?? 999), tb = Number(b.test ?? 999);
       if (ta !== tb) return ta - tb;
       const ma = Number(a.model ?? 999), mb = Number(b.model ?? 999);
       if (ma !== mb) return ma - mb;
       return String(a.range||'').localeCompare(String(b.range||''), 'ar');
     });
-    for (const g of groups) g.questions.sort((a,b)=>(Number(a.question_number??999999)-Number(b.question_number??999999)));
+    for (const g of groups) {
+      if (g.isNew) g.questions.sort((a,b)=>(Number(a.global_order??999999)-Number(b.global_order??999999)));
+      else g.questions.sort((a,b)=>(Number(a.question_number??999999)-Number(b.question_number??999999)));
+    }
     return groups;
   }
 
@@ -1941,7 +2003,8 @@
       if (els.testsList) els.testsList.innerHTML = '<div class="muted small">لا توجد اختبارات.</div>';
       return;
     }
-    if (els.testsList) els.testsList.innerHTML = groups.map(g => {
+    if (!els.testsList) return;
+    const renderBtn = g => {
       const answered = g.questions.filter(q => state.answers[q._id] && state.answers[q._id].choice != null).length;
       const active = state.selectedTestKey === g.key ? 'active' : '';
       return `
@@ -1949,8 +2012,14 @@
           <span class="test-item-title">${esc(g.label)}</span>
           <span class="test-item-meta">${answered}/${g.questions.length}</span>
         </button>`;
-    }).join('');
-    els.testsList?.querySelectorAll('[data-test-key]').forEach(btn => {
+    };
+    const oldGroups = groups.filter(g => !g.isNew);
+    const newGroups = groups.filter(g => g.isNew);
+    const divider = newGroups.length
+      ? '<div class="tests-divider" role="separator" aria-label="فاصل الأسئلة الجديدة"><span>أسئلة جديدة</span></div>'
+      : '';
+    els.testsList.innerHTML = oldGroups.map(renderBtn).join('') + divider + newGroups.map(renderBtn).join('');
+    els.testsList.querySelectorAll('[data-test-key]').forEach(btn => {
       btn.addEventListener('click', () => selectTest(btn.getAttribute('data-test-key')));
     });
   }
@@ -1990,16 +2059,19 @@
         if (!q._hasAnswer) status = `<span class="status-neutral">محفوظ (${esc(a.choice)})</span>`;
         else if (a.choice === q.correct_answer) status = `<span class="status-good">صحيح (${esc(a.choice)})</span>`;
         else status = `<span class="status-bad">غلط (${esc(a.choice)})</span>`;
+      } else if (!q._hasAnswer && !q._userAnswer) {
+        status = '<span class="status-none">بدون إجابة مؤكدة</span>';
       }
       const rev = inMistakes ? '<span class="status-bad" style="margin-inline-start:6px">• في الأخطاء</span>' : '';
       const active = (state.session && currentQuestion() && currentQuestion()._id === q._id) ? 'active' : '';
+      const qtext = (q.question && String(q.question).trim()) ? q.question : 'نص السؤال غير موجود في المصدر';
       return `
         <button class="q-list-item ${active}" data-qid="${esc(q._id)}">
           <div class="qli-top">
             <span class="qli-num">سؤال ${esc(q.question_number ?? '؟')}</span>
             <span class="qli-type">${esc(sectionLabel(q))} · ${esc(q._kind || q.type || 'غير مصنف')}</span>
           </div>
-          <div class="qli-text">${esc(q.question || '')}</div>
+          <div class="qli-text">${esc(qtext)}</div>
           <div class="qli-status">${status}${rev}</div>
         </button>`;
     }).join('');
@@ -2044,33 +2116,50 @@
     if (els.noAnswerPanel) els.noAnswerPanel.style.display = 'none';
     if (els.questionListPanel) els.questionListPanel.style.display = '';
   }
+  function noAnswerBucket(q) {
+    if (isNewSet(q)) {
+      return {
+        key: 'new:' + testKey(q),
+        label: testLabel(q),
+        isNew: true,
+        order: Number(q.batch_index ?? 999),
+      };
+    }
+    const t = q.test_number ?? '؟';
+    return { key: 'old:t' + t, label: `اختبار ${t}`, isNew: false, order: Number(t) || 999 };
+  }
+
   function renderNoAnswerPage() {
     if (!els.noAnswerList) return;
-    const byTest = new Map();
+    const byBucket = new Map();
     for (const q of visibleQuestions()) {
-      const t = q.test_number ?? '؟';
-      if (!byTest.has(t)) byTest.set(t, { all: [], missing: [] });
-      byTest.get(t).all.push(q);
-      if (!q._hasAnswer && !q._userAnswer) byTest.get(t).missing.push(q);
+      const b = noAnswerBucket(q);
+      if (!byBucket.has(b.key)) byBucket.set(b.key, { ...b, all: [], missing: [] });
+      byBucket.get(b.key).all.push(q);
+      if (!q._hasAnswer && !q._userAnswer) byBucket.get(b.key).missing.push(q);
     }
-    const entries = Array.from(byTest.entries()).sort((a,b) => Number(a[0]) - Number(b[0]));
+    const entries = Array.from(byBucket.entries()).sort((a,b) => {
+      if (a[1].isNew !== b[1].isNew) return a[1].isNew ? 1 : -1;
+      return a[1].order - b[1].order;
+    });
     const total = entries.reduce((s,e) => s + e[1].missing.length, 0);
-    els.noAnswerList.innerHTML = `<div class="muted small" style="margin-bottom:8px">الإجمالي: ${total} سؤال</div>` + (entries.length ? entries.map(([t, v]) => `
-      <button class="test-item" data-no-answer-test="${esc(t)}">
-        <span class="test-item-title">اختبار ${esc(t)}</span>
+    els.noAnswerList.innerHTML = `<div class="muted small" style="margin-bottom:8px">الإجمالي: ${total} سؤال</div>` + (entries.length ? entries.map(([key, v]) => `
+      <button class="test-item" data-no-answer-key="${esc(key)}">
+        <span class="test-item-title">${esc(v.label)}</span>
         <span class="test-item-meta">${v.missing.length} من ${v.all.length}</span>
       </button>`).join('') : '<div class="muted">لا توجد أسئلة محمّلة.</div>');
-    els.noAnswerList.querySelectorAll('[data-no-answer-test]').forEach(btn => {
+    els.noAnswerList.querySelectorAll('[data-no-answer-key]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const t = Number(btn.getAttribute('data-no-answer-test'));
-        const qs = visibleQuestions().filter(q => q.test_number === t && !q._hasAnswer && !q._userAnswer);
+        const key = btn.getAttribute('data-no-answer-key');
+        const qs = visibleQuestions().filter(q => noAnswerBucket(q).key === key && !q._hasAnswer && !q._userAnswer);
         if (!qs.length) {
-          alert('لا توجد أسئلة بدون إجابة مؤكدة في هذا الاختبار.');
+          alert('لا توجد أسئلة بدون إجابة مؤكدة في هذه المجموعة.');
           return;
         }
+        const label = entries.find(e => e[0] === key)?.[1]?.label || '';
         hideNoAnswerPage();
         startSession('learn', qs, 0);
-        els.pageTitle.textContent = `بدون إجابة مؤكدة — اختبار ${t}`;
+        els.pageTitle.textContent = `بدون إجابة مؤكدة — ${label}`;
         els.pageSubtitle.textContent = `${qs.length} سؤال للمذاكرة بدون تصحيح.`;
       });
     });
@@ -2099,7 +2188,7 @@
             renderQuestion();
           }
         }
-        els.saveStatus.textContent = 'تم تحديث الأسئلة من questions.json';
+        els.saveStatus.textContent = 'تم تحديث الأسئلة من ملفات المصدر';
       } catch (e) {
         alert('تعذر تحديث الأسئلة: ' + (e.message || e));
       } finally {
@@ -2254,7 +2343,7 @@
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
       if (els.questionView.classList.contains('hidden')) return;
 
-      if (e.key >= '1' && e.key <= '4') {
+      if (e.key >= '1' && e.key <= '5') {
         const idx = Number(e.key) - 1;
         const q = currentQuestion();
         if (q && q.options[idx]) {

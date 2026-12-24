@@ -535,6 +535,15 @@ kbd {
 .status-mastered{ color:#58c28a; font-size:12px; margin-right:8px; }
 
 /* ===== Section split / quiet UI additions ===== */
+.tests-divider{
+  display:flex; align-items:center; gap:10px;
+  margin:8px 2px 2px; color:var(--muted);
+  font-size:0.78rem; font-weight:600;
+}
+.tests-divider::before, .tests-divider::after{
+  content:""; height:1px; flex:1; background:var(--line);
+}
+.tests-divider span{ white-space:nowrap; }
 .badge.quiet{ background:transparent; color:var(--muted); border:1px solid var(--line); font-weight:400; }
 .badge.user{ background:var(--accent-soft); color:var(--accent-ink); border-color:#cfe0d6; }
 .user-answer-picker{ display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; }

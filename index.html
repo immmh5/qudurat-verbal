@@ -51,7 +51,7 @@
         <button id="restoreBtn" class="btn ghost block small-btn">استيراد نسخة احتياطية</button>
         <input id="restoreInput" type="file" accept="application/json,.json" class="hidden">
         <div class="muted tiny" id="saveStatus">التقدم يُحفظ على هذا الجهاز</div>
-        <div class="muted tiny">النسخة المعروضة: <strong>v6</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
+        <div class="muted tiny">النسخة المعروضة: <strong>v7</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
         <div class="muted tiny">للاستخدام بدون نت: افتح الموقع مرة وهو متصل، ثم من المتصفح اختر "تثبيت/Install" أو "إضافة للشاشة الرئيسية". بعدها يفتح بدون نت.</div>
       </div>
     </aside>
@@ -95,7 +95,7 @@
         <div class="panel-head">
           <div>
             <h3>وضع المذاكرة</h3>
-            <p class="muted small">يقرأ الأسئلة من <code>data/questions.json</code> تلقائيًا (أي إضافة جديدة تظهر بعد التحديث).</p>
+            <p class="muted small">يقرأ الأسئلة من <code>data/questions.json</code> و<code>new_questions.json</code> تلقائيًا (أي إضافة جديدة تظهر بعد التحديث).</p>
           </div>
           <div class="mode-switch" id="modeSwitch">
             <button class="mode-btn active" data-mode="learn">تعلم (الإجابة فورًا)</button>
@@ -170,7 +170,7 @@
             </div>
 
             <div class="keyboard-hint muted tiny">
-              اختصارات: <kbd>1</kbd>-<kbd>4</kbd> خيار، <kbd>Enter</kbd> التالي، <kbd>←</kbd>/<kbd>→</kbd> تنقل، <kbd>U</kbd> مو متأكد، <kbd>R</kbd> علّم للمراجعة، <kbd>S</kbd> إيقاف/تشغيل الصوت.
+              اختصارات: <kbd>1</kbd>-<kbd>5</kbd> خيار، <kbd>Enter</kbd> التالي، <kbd>←</kbd>/<kbd>→</kbd> تنقل، <kbd>U</kbd> مو متأكد، <kbd>R</kbd> علّم للمراجعة، <kbd>S</kbd> إيقاف/تشغيل الصوت.
             </div>
           </div>
 

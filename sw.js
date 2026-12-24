@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qudurat-v6';
+const CACHE_NAME = 'qudurat-v7';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,8 @@ const CORE_ASSETS = [
   './manifest.webmanifest',
   './questions.json',
   './data/questions.json',
+  './new_questions.json',
+  './data/new_questions.json',
   './sections_map.json',
   './data/sections_map.json',
   './icon.svg'
@@ -126,6 +128,11 @@ self.addEventListener('fetch', (event) => {
       if (path.endsWith('/questions.json') || path.endsWith('questions.json')) {
         const alt = await cache.match('./questions.json', { ignoreSearch: true })
           || await cache.match('./data/questions.json', { ignoreSearch: true });
+        if (alt) return alt;
+      }
+      if (path.endsWith('/new_questions.json') || path.endsWith('new_questions.json')) {
+        const alt = await cache.match('./new_questions.json', { ignoreSearch: true })
+          || await cache.match('./data/new_questions.json', { ignoreSearch: true });
         if (alt) return alt;
       }
       if (path.endsWith('/') || path.endsWith('/index.html')) {
