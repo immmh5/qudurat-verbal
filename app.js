@@ -1274,7 +1274,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v7');
+      const cache = await caches.open('qudurat-v8');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });

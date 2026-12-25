@@ -13883,8 +13883,8 @@
     "45": {
      "section": 134,
      "section_index": 4,
-     "kind": "استيعاب المقروء",
-     "show_passage": true,
+     "kind": "الخطأ السياقي",
+     "show_passage": false,
      "new_passage": false,
      "uncertain": false
     },
@@ -13923,8 +13923,8 @@
     "50": {
      "section": 134,
      "section_index": 4,
-     "kind": "إكمال الجمل",
-     "show_passage": false,
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
      "new_passage": false,
      "uncertain": false
     },
@@ -14019,9 +14019,9 @@
     "62": {
      "section": 135,
      "section_index": 5,
-     "kind": "إكمال الجمل",
-     "show_passage": false,
-     "new_passage": false,
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
      "uncertain": false
     },
     "63": {
@@ -14584,7 +14584,7 @@
     "2": {
      "section": null,
      "section_index": 1,
-     "kind": "استيعاب المقروء",
+     "kind": "تناظر لفظي",
      "show_passage": false,
      "new_passage": false,
      "uncertain": true
@@ -14592,7 +14592,7 @@
     "3": {
      "section": null,
      "section_index": 1,
-     "kind": "استيعاب المقروء",
+     "kind": "تناظر لفظي",
      "show_passage": false,
      "new_passage": false,
      "uncertain": true
@@ -14608,9 +14608,9 @@
     "5": {
      "section": null,
      "section_index": 1,
-     "kind": "إكمال الجمل",
-     "show_passage": false,
-     "new_passage": false,
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
      "uncertain": true
     },
     "6": {
@@ -14664,7 +14664,7 @@
     "12": {
      "section": null,
      "section_index": 2,
-     "kind": "إكمال الجمل",
+     "kind": "تناظر لفظي",
      "show_passage": false,
      "new_passage": false,
      "uncertain": true
@@ -14680,8 +14680,8 @@
     "14": {
      "section": null,
      "section_index": 2,
-     "kind": "استيعاب المقروء",
-     "show_passage": true,
+     "kind": "تناظر لفظي",
+     "show_passage": false,
      "new_passage": false,
      "uncertain": true
     },
@@ -14696,8 +14696,8 @@
     "16": {
      "section": null,
      "section_index": 3,
-     "kind": "استيعاب المقروء",
-     "show_passage": true,
+     "kind": "الخطأ السياقي",
+     "show_passage": false,
      "new_passage": false,
      "uncertain": true
     },
@@ -14736,9 +14736,9 @@
     "21": {
      "section": null,
      "section_index": 3,
-     "kind": "إكمال الجمل",
-     "show_passage": false,
-     "new_passage": false,
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
      "uncertain": true
     },
     "22": {
@@ -14752,8 +14752,8 @@
     "23": {
      "section": null,
      "section_index": 4,
-     "kind": "استيعاب المقروء",
-     "show_passage": true,
+     "kind": "تناظر لفظي",
+     "show_passage": false,
      "new_passage": false,
      "uncertain": true
     },
@@ -14936,8 +14936,8 @@
     "46": {
      "section": null,
      "section_index": 5,
-     "kind": "استيعاب المقروء",
-     "show_passage": true,
+     "kind": "تناظر لفظي",
+     "show_passage": false,
      "new_passage": false,
      "uncertain": true
     },
@@ -15118,127 +15118,177 @@
    "start": 150,
    "end": 153,
    "expected_sections": 4,
-   "notes": [],
+   "notes": [
+    "تم توحيد أنواع المصدر: خطأ سياقي → الخطأ السياقي، استيعاب مقروء → استيعاب المقروء، وإظهار القطعة لأسئلة الاستيعاب التي لها قطعة."
+   ],
    "questions": {
     "150-1": {
      "section": 150,
      "kind": "تناظر لفظي",
-     "show_passage": false
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-2": {
      "section": 150,
      "kind": "تناظر لفظي",
-     "show_passage": false
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-3": {
      "section": 150,
      "kind": "تناظر لفظي",
-     "show_passage": false
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-4": {
      "section": 150,
      "kind": "تناظر لفظي",
-     "show_passage": false
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-5": {
      "section": 150,
-     "kind": "خطأ سياقي",
-     "show_passage": false
+     "kind": "الخطأ السياقي",
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-6": {
      "section": 150,
-     "kind": "خطأ سياقي",
-     "show_passage": false
+     "kind": "الخطأ السياقي",
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-7": {
      "section": 150,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "150-8": {
      "section": 150,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-9": {
      "section": 150,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "150-10": {
      "section": 150,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "151-1": {
      "section": 151,
      "kind": "تناظر لفظي",
-     "show_passage": false
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "151-2": {
      "section": 151,
-     "kind": "خطأ سياقي",
-     "show_passage": false
+     "kind": "الخطأ السياقي",
+     "show_passage": false,
+     "new_passage": false,
+     "uncertain": false
     },
     "151-3": {
      "section": 151,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "151-4": {
      "section": 151,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "151-5": {
      "section": 151,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "151-6": {
      "section": 151,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "151-7": {
      "section": 151,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "152-1": {
      "section": 152,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "152-2": {
      "section": 152,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "152-3": {
      "section": 152,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "152-4": {
      "section": 152,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "152-5": {
      "section": 152,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     },
     "153-1": {
      "section": 153,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": true,
+     "uncertain": false
     },
     "153-2": {
      "section": 153,
-     "kind": "استيعاب مقروء",
-     "show_passage": false
+     "kind": "استيعاب المقروء",
+     "show_passage": true,
+     "new_passage": false,
+     "uncertain": false
     }
    },
    "found_sections": 4
