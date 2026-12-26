@@ -6,6 +6,8 @@ import { createPiperPhonemize } from './piper_phonemize.js';
 
 const BASE = new URL('./', import.meta.url);
 const MODEL_NAME = 'ar_JO-kareem-medium';
+// Faster, still clear speech: lower Piper's length scale (duration per phoneme).
+const LENGTH_SCALE_FACTOR = 0.85;
 const MODEL_URL = new URL(`./models/${MODEL_NAME}.onnx`, BASE).href;
 const CONFIG_URL = new URL(`./models/${MODEL_NAME}.onnx.json`, BASE).href;
 
@@ -244,7 +246,7 @@ export async function synthesize(text, opts = {}) {
       input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)])),
       scales: new ort.Tensor('float32', [
         cfg.inference.noise_scale,
-        cfg.inference.length_scale,
+        cfg.inference.length_scale * LENGTH_SCALE_FACTOR,
         cfg.inference.noise_w,
       ]),
     };

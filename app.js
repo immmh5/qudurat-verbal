@@ -26,7 +26,7 @@
     speechTextPromise: null,
     tts: { voices: [], arabicVoices: [], selected: null, auto: false, supported: false,
            mode: 'site', edgeVoice: 'site', rate: '+0%', edgeAvailable: false,
-           audio: null, playbackRate: 1.15, reqSeq: 0, fetchController: null,
+           audio: null, playbackRate: 1.3, reqSeq: 0, fetchController: null,
            engineModule: null, engineReady: false, engineFailed: false, preloading: false,
            objectUrl: null, lastText: '', lastQid: null, isPlaying: false,
            prefetchControllers: new Map(), autoSpeakTimer: null },
@@ -1073,7 +1073,7 @@
     state.tts.auto = savedAuto === '1';
     if (savedRate) {
       const n = Number(savedRate);
-      if (Number.isFinite(n) && n >= 0.8 && n <= 2) state.tts.playbackRate = n;
+      if (Number.isFinite(n) && n >= 0.8 && n <= 2.5) state.tts.playbackRate = n;
     }
     // Old edge/server/browser values migrate to the site voice by default.
     // Browser speech stays available only when explicitly selected.
@@ -1205,7 +1205,7 @@
     const u = new SpeechSynthesisUtterance(t);
     if (state.tts.selected) u.voice = state.tts.selected;
     u.lang = (state.tts.selected && /ar/i.test(state.tts.selected.lang)) ? state.tts.selected.lang : (state.tts.arabicVoices[0]?.lang || 'ar-SA');
-    u.rate = Math.min(2, Math.max(0.8, state.tts.playbackRate));
+    u.rate = Math.min(2.5, Math.max(0.8, state.tts.playbackRate));
     u.pitch = 1;
     u.onend = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('انتهت القراءة.'); } };
     u.onerror = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; } };
@@ -1225,7 +1225,7 @@
     state.tts.objectUrl = url;
     try { a.pause(); a.currentTime = 0; } catch {}
     a.src = url;
-    a.playbackRate = Math.min(2, Math.max(0.8, state.tts.playbackRate));
+    a.playbackRate = Math.min(2.5, Math.max(0.8, state.tts.playbackRate));
     state.tts.isPlaying = true;
     setTtsStatus('تشغيل (صوت الموقع).');
     a.onended = () => {
@@ -1389,7 +1389,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v9');
+      const cache = await caches.open('qudurat-v10');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json', './speech_text.json', './data/speech_text.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
@@ -2387,7 +2387,7 @@
     });
     if (els.ttsRateRange) els.ttsRateRange.addEventListener('input', (e) => {
       const n = Number(e.target.value);
-      state.tts.playbackRate = Math.min(2, Math.max(0.8, n));
+      state.tts.playbackRate = Math.min(2.5, Math.max(0.8, n));
       if (els.ttsRateLabel) els.ttsRateLabel.textContent = state.tts.playbackRate.toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'') + 'x';
       localStorage.setItem('qudurat_tts_playback_rate', String(state.tts.playbackRate));
       // apply live to current audio
