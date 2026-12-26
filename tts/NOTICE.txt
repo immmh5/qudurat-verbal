@@ -1,0 +1,9 @@
+TTS assets bundled with this site (loaded locally; no server or internet needed)
+
+- Piper / piper-wasm phonemizer: https://github.com/rhasspy/piper (MIT)
+  piper_phonemize.js, piper_phonemize.wasm, piper_phonemize.data
+- ONNX Runtime Web 1.18.0 (MIT): https://github.com/microsoft/onnxruntime
+  ort.wasm.min.js, ort-wasm-simd-threaded.wasm
+- Arabic voice model ar_JO-kareem-medium from rhasspy/piper-voices (MIT):
+  https://huggingface.co/rhasspy/piper-voices/tree/main/ar/ar_JO/kareem/medium
+  ar_JO-kareem-medium.onnx, ar_JO-kareem-medium.onnx.json

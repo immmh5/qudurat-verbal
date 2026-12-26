@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qudurat-v8';
+const CACHE_NAME = 'qudurat-v9';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -11,25 +11,39 @@ const CORE_ASSETS = [
   './data/new_questions.json',
   './sections_map.json',
   './data/sections_map.json',
+  './speech_text.json',
+  './data/speech_text.json',
+  './tts/engine.js',
+  './tts/ort.wasm.min.js',
+  './tts/ort-wasm-simd.wasm',
+  './tts/piper_phonemize.js',
+  './tts/piper_phonemize.wasm',
+  './tts/piper_phonemize.data',
+  './tts/models/ar_JO-kareem-medium.onnx',
+  './tts/models/ar_JO-kareem-medium.onnx.json',
+  './tts/NOTICE.txt',
   './icon.svg'
 ];
 
+async function precacheOne(cache, url) {
+  const existing = await cache.match(url, { ignoreSearch: true });
+  if (existing) return;
+  try {
+    const req = new Request(url, { cache: 'reload' });
+    const res = await fetch(req);
+    if (res && res.ok) await cache.put(req, res.clone());
+  } catch (_) {
+    try {
+      const req2 = new Request(url);
+      const res2 = await fetch(req2);
+      if (res2 && res2.ok) await cache.put(req2, res2.clone());
+    } catch (_) {}
+  }
+}
+
 async function precacheAll() {
   const cache = await caches.open(CACHE_NAME);
-  await Promise.allSettled(CORE_ASSETS.map(async (url) => {
-    try {
-      const req = new Request(url, { cache: 'reload' });
-      const res = await fetch(req);
-      if (res && res.ok) await cache.put(req, res.clone());
-    } catch (_) {
-      // try without reload
-      try {
-        const req2 = new Request(url);
-        const res2 = await fetch(req2);
-        if (res2 && res2.ok) await cache.put(req2, res2.clone());
-      } catch (_) {}
-    }
-  }));
+  await Promise.allSettled(CORE_ASSETS.map((url) => precacheOne(cache, url)));
 }
 
 self.addEventListener('install', (event) => {
@@ -109,7 +123,9 @@ self.addEventListener('fetch', (event) => {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(req, { ignoreSearch: true });
     if (cached) {
-      if (!url.pathname.includes('/audio/')) {
+      // Big/immutable audio engine assets are not revalidated in the background.
+      const immutable = url.pathname.includes('/tts/') || url.pathname.endsWith('/speech_text.json');
+      if (!immutable && !url.pathname.includes('/audio/')) {
         event.waitUntil(fetch(req).then(res => {
           if (res && res.ok) cache.put(req, res.clone());
         }).catch(() => {}));
@@ -133,6 +149,16 @@ self.addEventListener('fetch', (event) => {
       if (path.endsWith('/new_questions.json') || path.endsWith('new_questions.json')) {
         const alt = await cache.match('./new_questions.json', { ignoreSearch: true })
           || await cache.match('./data/new_questions.json', { ignoreSearch: true });
+        if (alt) return alt;
+      }
+      if (path.endsWith('/sections_map.json') || path.endsWith('sections_map.json')) {
+        const alt = await cache.match('./sections_map.json', { ignoreSearch: true })
+          || await cache.match('./data/sections_map.json', { ignoreSearch: true });
+        if (alt) return alt;
+      }
+      if (path.endsWith('/speech_text.json') || path.endsWith('speech_text.json')) {
+        const alt = await cache.match('./speech_text.json', { ignoreSearch: true })
+          || await cache.match('./data/speech_text.json', { ignoreSearch: true });
         if (alt) return alt;
       }
       if (path.endsWith('/') || path.endsWith('/index.html')) {

@@ -22,10 +22,14 @@
     blankReopenQids: new Set(), // questions reopened from review/mistakes: show blank, keep attempts
     updateWorker: null,     // waiting service worker, if any
     reloading: false,       // avoid double reload during update
+    speechText: null,       // speech-only diacritized overlay (displayed texts unchanged)
+    speechTextPromise: null,
     tts: { voices: [], arabicVoices: [], selected: null, auto: false, supported: false,
-           mode: 'edge', edgeVoice: 'ar-SA-ZariyahNeural', rate: '+0%', edgeAvailable: false,
+           mode: 'site', edgeVoice: 'site', rate: '+0%', edgeAvailable: false,
            audio: null, playbackRate: 1.15, reqSeq: 0, fetchController: null,
-           lastText: '', lastQid: null, isPlaying: false, prefetchControllers: new Map(), autoSpeakTimer: null },
+           engineModule: null, engineReady: false, engineFailed: false, preloading: false,
+           objectUrl: null, lastText: '', lastQid: null, isPlaying: false,
+           prefetchControllers: new Map(), autoSpeakTimer: null },
   };
 
   const els = {
@@ -972,7 +976,94 @@
     els.nextBtn.textContent = last ? (state.mode === 'test' && !state.session?.finished ? 'إنهاء وعرض النتيجة' : 'إنهاء') : 'التالي';
   }
 
-  // ---------- TTS (edge-tts via server, fallback to browser) ----------
+  // ---------- TTS (site-hosted offline Arabic voice + optional browser fallback) ----------
+  async function loadSpeechText() {
+    if (state.speechText) return state.speechText;
+    if (state.speechTextPromise) return state.speechTextPromise;
+    state.speechTextPromise = (async () => {
+      const sources = ['./speech_text.json', './data/speech_text.json'];
+      for (const src of sources) {
+        try {
+          const res = await fetch(src, { cache: 'default' });
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (data && data.texts && typeof data.texts === 'object') {
+            state.speechText = data.texts;
+            return state.speechText;
+          }
+        } catch (e) { /* try next copy */ }
+      }
+      state.speechText = {};
+      return state.speechText;
+    })();
+    return state.speechTextPromise;
+  }
+
+  function vocalizedText(original) {
+    const raw = original == null ? '' : String(original);
+    const s = raw.trim();
+    if (!s) return '';
+    const map = state.speechText;
+    return (map && (map[s] || map[raw])) || s;
+  }
+
+  function cleanSpeechPart(text) {
+    let s = String(text || '');
+    s = s.replace(/\u00a0/g, ' ')
+         .replace(/[\u200c\u200d\u0640]/g, '')
+         .replace(/[«»“”\"]/g, '')
+         .replace(/[：:؛;]/g, '،')
+         .replace(/[–—]/g, ' ')
+         .replace(/…|\.{2,}/g, '،')
+         .replace(/\s*\/\s*/g, '، ')
+         .replace(/[_]+/g, ' ')
+         .replace(/[\[\]{}()]/g, ' ')
+         .replace(/\s*،\s*/g, '، ')
+         .replace(/\s+/g, ' ')
+         .replace(/^[\s،]+|[\s،]+$/g, '')
+         .trim();
+    return s;
+  }
+
+  function ensureQuestionTerminal(s) {
+    if (!s) return '';
+    return /[.!?؟…]$/.test(s) ? s : s + '؟';
+  }
+
+  function optionConnector(nextOption) {
+    return /^ال/.test(String(nextOption || '')) ? ' أَمِ ' : ' أَمْ ';
+  }
+
+  function questionToSpeechText(q, includePassage=false) {
+    if (!q) return '';
+    const parts = [];
+    if (includePassage && q.passage) {
+      const p = cleanSpeechPart(vocalizedText(q.passage));
+      if (p) parts.push(p);
+    }
+    const qtext = cleanSpeechPart(vocalizedText(q.question || ''));
+    if (qtext) parts.push(ensureQuestionTerminal(qtext));
+    const opts = (q.options || [])
+      .map(o => cleanSpeechPart(vocalizedText(o && o.text != null ? o.text : '')))
+      .filter(Boolean);
+    if (opts.length) {
+      let line = opts[0];
+      for (let i = 1; i < opts.length; i++) line += optionConnector(opts[i]) + opts[i];
+      if (!/[.!?؟]$/.test(line)) line += '؟';
+      parts.push(line);
+    }
+    return parts.filter(Boolean).join(' ');
+  }
+
+  function passageToSpeechText(q) {
+    if (!q || !q.passage) return '';
+    return cleanSpeechPart(vocalizedText(q.passage));
+  }
+
+  function normalizeTtsMode(mode) {
+    return mode === 'browser' ? 'browser' : 'site';
+  }
+
   function initTTS() {
     state.tts.supported = ('speechSynthesis' in window) && ('SpeechSynthesisUtterance' in window);
     const savedAuto = localStorage.getItem('qudurat_auto_speak');
@@ -980,23 +1071,28 @@
     const savedRate = localStorage.getItem('qudurat_tts_playback_rate');
     const savedMode = localStorage.getItem('qudurat_tts_mode');
     state.tts.auto = savedAuto === '1';
-    if (savedVoice) state.tts.edgeVoice = savedVoice;
     if (savedRate) {
       const n = Number(savedRate);
       if (Number.isFinite(n) && n >= 0.8 && n <= 2) state.tts.playbackRate = n;
     }
-    if (savedMode) state.tts.mode = savedMode;
-    // single reusable Audio object
+    // Old edge/server/browser values migrate to the site voice by default.
+    // Browser speech stays available only when explicitly selected.
+    const explicitlyBrowser = savedMode === 'browser' || savedVoice === 'browser';
+    state.tts.mode = explicitlyBrowser ? 'browser' : 'site';
+    state.tts.edgeVoice = state.tts.mode;
+    state.tts.edgeAvailable = true;
+    state.tts.rate = '+0%';
+
     if (!state.tts.audio) state.tts.audio = new Audio();
     state.tts.audio.preload = 'auto';
     state.tts.audio.playbackRate = state.tts.playbackRate;
 
     if (els.autoSpeakToggle) els.autoSpeakToggle.checked = state.tts.auto;
-    if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = (state.tts.mode === 'browser') ? 'browser' : state.tts.edgeVoice;
+    if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = state.tts.mode;
     if (els.ttsRateRange) { els.ttsRateRange.value = String(state.tts.playbackRate); }
-    if (els.ttsRateLabel) { els.ttsRateLabel.textContent = state.tts.playbackRate.toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'') + 'x'; }
+    if (els.ttsRateLabel) els.ttsRateLabel.textContent = state.tts.playbackRate.toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'') + 'x';
 
-    // browser voices (fallback)
+    // browser voices (optional fallback)
     if (state.tts.supported) {
       const loadVoices = () => {
         const voices = window.speechSynthesis.getVoices() || [];
@@ -1008,24 +1104,9 @@
       window.speechSynthesis.onvoiceschanged = loadVoices;
     }
 
-    // probe edge-tts availability (only on local python server). Static/offline hosting uses browser audio only.
-    fetch('/api/tts-voices', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject(new Error('no api'))).then(info => {
-      state.tts.edgeAvailable = !!info.available;
-      if (!state.tts.edgeAvailable && state.tts.mode !== 'browser') {
-        state.tts.mode = 'browser';
-        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = 'browser';
-        setTtsStatus('وضع صوت المتصفح (بدون سيرفر صوت).');
-      } else {
-        setTtsStatus(state.tts.mode === 'browser' ? 'وضع صوت المتصفح.' : 'جاهز (edge-tts).');
-      }
-    }).catch(() => {
-      state.tts.edgeAvailable = false;
-      if (state.tts.mode !== 'browser') {
-        state.tts.mode = 'browser';
-        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = 'browser';
-      }
-      setTtsStatus(navigator.onLine ? 'وضع صوت المتصفح.' : 'بدون إنترنت: يعمل من الملفات المحفوظة على الجهاز.');
-    });
+    setTtsStatus(state.tts.mode === 'browser' ? 'وضع صوت المتصفح.' : 'صوت الموقع جاهز عند أول قراءة.');
+    // Start loading the speech overlay in the background so first read is fast.
+    loadSpeechText().catch(() => {});
 
     // stop on tab close/hide
     window.addEventListener('beforeunload', () => { stopSpeak(); });
@@ -1035,12 +1116,58 @@
 
   function setTtsStatus(msg) { if (els.ttsVoiceStatus) els.ttsVoiceStatus.textContent = msg; }
 
+  function getSiteTtsModule() {
+    if (!state.tts.engineModule) {
+      state.tts.engineModule = import('./tts/engine.js').catch((e) => {
+        state.tts.engineModule = null;
+        throw e;
+      });
+    }
+    return state.tts.engineModule;
+  }
+
+  async function preloadSiteTts() {
+    if (state.tts.mode === 'browser') return;
+    if (state.tts.engineReady || state.tts.preloading) return;
+    state.tts.preloading = true;
+    try {
+      const mod = await getSiteTtsModule();
+      if (!mod.isSupported()) throw new Error('WebAssembly غير مدعوم');
+      if (state.tts.mode !== 'browser' && !state.tts.isPlaying) setTtsStatus('جارٍ تجهيز صوت الموقع...');
+      await mod.preload();
+      state.tts.engineReady = true;
+      state.tts.engineFailed = false;
+      if (state.tts.mode !== 'browser' && !state.tts.isPlaying) setTtsStatus('جاهز (صوت الموقع).');
+    } catch (e) {
+      console.warn('site TTS preload failed', e);
+      state.tts.engineFailed = true;
+      if (state.tts.mode !== 'browser' && !state.tts.isPlaying) setTtsStatus('صوت الموقع غير جاهز — سيُستخدم صوت المتصفح كاحتياطي.');
+    } finally {
+      state.tts.preloading = false;
+    }
+  }
+
+  function preloadSiteTtsWhenCached() {
+    if (state.tts.mode === 'browser' || state.tts.engineReady || state.tts.preloading) return;
+    const hasModel = async () => {
+      if (!('caches' in window)) return false;
+      try { return !!(await caches.match('./tts/models/ar_JO-kareem-medium.onnx')); } catch { return false; }
+    };
+    (async () => {
+      if (await hasModel()) { preloadSiteTts(); return; }
+      if ('serviceWorker' in navigator) {
+        const retry = async () => { if (await hasModel()) preloadSiteTts(); };
+        navigator.serviceWorker.ready.then(retry).catch(() => {});
+        navigator.serviceWorker.addEventListener('controllerchange', () => setTimeout(retry, 300));
+      }
+    })();
+  }
+
   function abortTtsFetches(opts = {}) {
     if (state.tts.fetchController) {
       try { state.tts.fetchController.abort(); } catch {}
       state.tts.fetchController = null;
     }
-    // abort prefetch fetches too on navigation/new playback
     if (opts.abortPrefetch !== false) {
       for (const [, ctrl] of state.tts.prefetchControllers) {
         try { ctrl.abort(); } catch {}
@@ -1063,6 +1190,10 @@
       // detach src to fully stop network/decoding on some browsers
       try { a.removeAttribute('src'); a.load(); } catch {}
     }
+    if (state.tts.objectUrl) {
+      try { URL.revokeObjectURL(state.tts.objectUrl); } catch {}
+      state.tts.objectUrl = null;
+    }
     if (state.tts.supported) try { window.speechSynthesis.cancel(); } catch {}
     if (!opts.silent) setTtsStatus('متوقف.');
   }
@@ -1082,91 +1213,92 @@
     window.speechSynthesis.speak(u);
   }
 
-  async function fetchTtsUrl(text, signal) {
-    const res = await fetch('/api/tts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice: state.tts.edgeVoice, rate: '+0%' }),
-      signal,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok || !data.url) throw new Error(data.error || 'فشل توليد الصوت');
-    return data; // {ok,url,cached}
+  async function playBlob(blob, seq) {
+    const a = state.tts.audio || new Audio();
+    state.tts.audio = a;
+    a.preload = 'auto';
+    if (state.tts.objectUrl) {
+      try { URL.revokeObjectURL(state.tts.objectUrl); } catch {}
+      state.tts.objectUrl = null;
+    }
+    const url = URL.createObjectURL(blob);
+    state.tts.objectUrl = url;
+    try { a.pause(); a.currentTime = 0; } catch {}
+    a.src = url;
+    a.playbackRate = Math.min(2, Math.max(0.8, state.tts.playbackRate));
+    state.tts.isPlaying = true;
+    setTtsStatus('تشغيل (صوت الموقع).');
+    a.onended = () => {
+      if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('انتهت القراءة.'); }
+    };
+    a.onerror = () => {
+      if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('تعذر تشغيل الصوت.'); }
+    };
+    try {
+      await a.play();
+    } catch (e) {
+      if (seq === state.tts.reqSeq) {
+        state.tts.isPlaying = false;
+        setTtsStatus('تعذر تشغيل الصوت — اضغط زر القراءة مرة ثانية.');
+      }
+    }
   }
 
   async function speakText(text, opts = {}) {
     const t = String(text || '').trim();
     if (!t) return;
     const qid = opts.qid || (currentQuestion()?._id || null);
-    // stop previous (also bumps seq) then create a new seq for this request
-    // keepPrefetch: don't kill background prefetch when just starting a new playback
     stopSpeak({ silent: true, abortPrefetch: !!opts.abortPrefetch });
     const seq = ++state.tts.reqSeq;
     state.tts.lastText = t;
     state.tts.lastQid = qid;
     state.tts.isPlaying = false;
 
-    // browser mode or no edge
-    if (state.tts.mode === 'browser' || !state.tts.edgeAvailable) {
-      setTtsStatus(state.tts.edgeAvailable ? 'قراءة بصوت المتصفح.' : 'قراءة بصوت المتصفح (edge-tts غير متوفر).');
+    if (state.tts.mode === 'browser') {
+      setTtsStatus('قراءة بصوت المتصفح.');
       speakTextBrowser(t, seq);
       return;
     }
 
     setTtsStatus('جارٍ تجهيز الصوت...');
-    const ctrl = new AbortController();
-    state.tts.fetchController = ctrl;
     try {
-      const data = await fetchTtsUrl(t, ctrl.signal);
-      if (seq !== state.tts.reqSeq) return; // moved on
-      // ensure still same context
-      if (qid && currentQuestion() && currentQuestion()._id !== qid) return;
-      const a = state.tts.audio || new Audio();
-      state.tts.audio = a;
-      a.pause();
-      try { a.currentTime = 0; } catch {}
-      a.src = data.url;
-      a.playbackRate = Math.min(2, Math.max(0.8, state.tts.playbackRate));
-      state.tts.isPlaying = true;
-      setTtsStatus(data.cached ? 'تشغيل (من الملف المحفوظ).' : 'تشغيل (تم توليده وحفظه).');
-      a.onended = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('انتهت القراءة.'); } };
-      a.onerror = () => { if (seq === state.tts.reqSeq) { state.tts.isPlaying = false; setTtsStatus('تعذر تشغيل الصوت.'); } };
-      await a.play();
-      // after starting playback, prefetch next questions in background
-      if (seq === state.tts.reqSeq) prefetchUpcoming();
-    } catch (e) {
-      if (e && e.name === 'AbortError') return;
+      const mod = await getSiteTtsModule();
       if (seq !== state.tts.reqSeq) return;
-      console.warn('edge-tts failed, fallback to browser', e);
-      setTtsStatus('تعذر edge-tts، تم التحويل لصوت المتصفح.');
-      state.tts.mode = 'browser';
-      if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = 'browser';
-      localStorage.setItem('qudurat_tts_mode', 'browser');
+      const blob = await mod.synthesize(t, {
+        onProgress: (done, total) => {
+          if (seq !== state.tts.reqSeq) return;
+          if (total > 1 && done < total) setTtsStatus(`جارٍ تجهيز الصوت... (${done + 1}/${total})`);
+        }
+      });
+      if (seq !== state.tts.reqSeq) return;
+      if (qid && currentQuestion() && currentQuestion()._id !== qid) return;
+      state.tts.engineReady = true;
+      await playBlob(blob, seq);
+    } catch (e) {
+      if (seq !== state.tts.reqSeq) return;
+      console.warn('site TTS failed, fallback to browser', e);
+      setTtsStatus('تعذر صوت الموقع، تم التحويل لصوت المتصفح.');
       speakTextBrowser(t, seq);
-    } finally {
-      if (state.tts.fetchController === ctrl) state.tts.fetchController = null;
     }
   }
 
-  function questionToSpeechText(q, includePassage=false) {
-    if (!q) return '';
-    const parts = [];
-    if (includePassage && q.passage) parts.push('القطعة: ' + q.passage);
-    parts.push('السؤال: ' + (q.question || ''));
-    if (q.options && q.options.length) {
-      const labels = { 'أ':'ألف','ب':'باء','ج':'جيم','د':'دال','هـ':'هاء' };
-      for (const o of q.options) {
-        const lab = labels[o.label] || o.label || '';
-        parts.push(`الخيار ${lab}: ${o.text}`);
-      }
-    }
-    return parts.join('، '); // no long gaps
-  }
-
-  function speakCurrentQuestion(includePassage=false) {
+  async function speakCurrentQuestion(includePassage=false) {
     const q = currentQuestion();
     if (!q) return;
+    try { await loadSpeechText(); } catch (e) {}
+    const q2 = currentQuestion();
+    if (!q2 || q2._id !== q._id) return;
     const text = questionToSpeechText(q, includePassage);
+    speakText(text, { qid: q._id });
+  }
+
+  async function speakPassageCurrent() {
+    const q = currentQuestion();
+    if (!q || !q.passage) return;
+    try { await loadSpeechText(); } catch (e) {}
+    const q2 = currentQuestion();
+    if (!q2 || q2._id !== q._id) return;
+    const text = passageToSpeechText(q);
     speakText(text, { qid: q._id });
   }
 
@@ -1180,31 +1312,13 @@
     }, 120);
   }
 
-  async function prefetchQuestion(q) {
-    if (!q || !state.tts.edgeAvailable || state.tts.mode === 'browser') return;
-    const text = questionToSpeechText(q, false);
-    if (!text) return;
-    // don't prefetch if same as currently loading main request
-    if (state.tts.prefetchControllers.has(q._id)) return;
-    const ctrl = new AbortController();
-    state.tts.prefetchControllers.set(q._id, ctrl);
-    try {
-      await fetchTtsUrl(text, ctrl.signal); // server will reuse file if exists
-    } catch (e) {
-      // ignore abort/errors
-    } finally {
-      const cur = state.tts.prefetchControllers.get(q._id);
-      if (cur === ctrl) state.tts.prefetchControllers.delete(q._id);
-    }
-  }
-
   function prefetchUpcoming() {
     // disabled: avoid background audio work unless explicitly requested
     return;
   }
 
   function toggleSpeakCurrent() {
-    // S shortcut: stop/start
+    // stop/start
     if (state.tts.isPlaying || (state.tts.supported && window.speechSynthesis && window.speechSynthesis.speaking)) {
       stopSpeak();
     } else {
@@ -1262,11 +1376,12 @@
     state.mistakes = merged.mistakes || {};
     state.attemptsByQid = merged.attemptsByQid || {};
     if (merged.tts) {
-      if (merged.tts.voice) state.tts.edgeVoice = merged.tts.voice;
       if (merged.tts.rate) state.tts.rate = merged.tts.rate;
       if (typeof merged.tts.playbackRate === 'number') state.tts.playbackRate = merged.tts.playbackRate;
       if (typeof merged.tts.auto === 'boolean') state.tts.auto = merged.tts.auto;
-      if (merged.tts.mode) state.tts.mode = merged.tts.mode;
+      const mode = normalizeTtsMode(merged.tts.mode || (merged.tts.voice === 'browser' ? 'browser' : 'site'));
+      state.tts.mode = mode;
+      state.tts.edgeVoice = mode;
     }
   }
 
@@ -1274,8 +1389,8 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v8');
-      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json'];
+      const cache = await caches.open('qudurat-v9');
+      const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json', './speech_text.json', './data/speech_text.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
         if (existing) return;
@@ -2254,20 +2369,21 @@
     els.nextBtn.addEventListener('click', goNext);
     els.revealBtn.addEventListener('click', toggleReveal);
     if (els.speakBtn) els.speakBtn.addEventListener('click', () => speakCurrentQuestion(false));
-    if (els.speakPassageBtn) els.speakPassageBtn.addEventListener('click', () => {
-      const q = currentQuestion(); if (q && q.passage) speakText('القطعة: ' + q.passage);
-    });
+    if (els.speakPassageBtn) els.speakPassageBtn.addEventListener('click', () => { speakPassageCurrent(); });
     if (els.autoSpeakToggle) els.autoSpeakToggle.addEventListener('change', (e) => {
       state.tts.auto = !!e.target.checked;
       localStorage.setItem('qudurat_auto_speak', state.tts.auto ? '1' : '0');
       if (state.tts.auto) speakCurrentQuestion(false); else stopSpeak();
     });
     if (els.ttsVoiceSelect) els.ttsVoiceSelect.addEventListener('change', (e) => {
-      const v = e.target.value;
-      if (v === 'browser') { state.tts.mode = 'browser'; }
-      else { state.tts.mode = 'edge'; state.tts.edgeVoice = v; localStorage.setItem('qudurat_tts_voice', v); }
-      localStorage.setItem('qudurat_tts_mode', state.tts.mode);
-      setTtsStatus(state.tts.mode === 'browser' ? 'وضع صوت المتصفح.' : 'جاهز (edge-tts).');
+      const mode = normalizeTtsMode(e.target.value);
+      state.tts.mode = mode;
+      state.tts.edgeVoice = mode;
+      localStorage.setItem('qudurat_tts_voice', mode);
+      localStorage.setItem('qudurat_tts_mode', mode);
+      stopSpeak({ silent: true });
+      setTtsStatus(mode === 'browser' ? 'وضع صوت المتصفح.' : 'جاهز (صوت الموقع).');
+      if (mode === 'site') preloadSiteTts();
     });
     if (els.ttsRateRange) els.ttsRateRange.addEventListener('input', (e) => {
       const n = Number(e.target.value);
@@ -2420,13 +2536,14 @@
       if (merged.mistakes) state.mistakes = merged.mistakes;
       if (merged.attemptsByQid) state.attemptsByQid = merged.attemptsByQid;
       if (merged.tts) {
-        if (merged.tts.voice) state.tts.edgeVoice = merged.tts.voice;
         if (merged.tts.rate) state.tts.rate = merged.tts.rate;
         if (typeof merged.tts.playbackRate === 'number') state.tts.playbackRate = merged.tts.playbackRate;
         if (typeof merged.tts.auto === 'boolean') state.tts.auto = merged.tts.auto;
-        if (merged.tts.mode) state.tts.mode = merged.tts.mode;
+        const mode = normalizeTtsMode(merged.tts.mode || (merged.tts.voice === 'browser' ? 'browser' : 'site'));
+        state.tts.mode = mode;
+        state.tts.edgeVoice = mode;
         if (els.autoSpeakToggle) els.autoSpeakToggle.checked = state.tts.auto;
-        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = (state.tts.mode === 'browser') ? 'browser' : state.tts.edgeVoice;
+        if (els.ttsVoiceSelect) els.ttsVoiceSelect.value = state.tts.mode;
         if (els.ttsRateRange) els.ttsRateRange.value = String(state.tts.playbackRate);
         if (els.ttsRateLabel) els.ttsRateLabel.textContent = (Number(state.tts.playbackRate).toFixed(2).replace(/\.00$/,'.0').replace(/0$/,'')) + 'x';
       }
@@ -2455,6 +2572,7 @@
     setInterval(() => { if (navigator.onLine) refreshQuestionsSilently(); }, 15000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden && navigator.onLine) refreshQuestionsSilently(); });
     registerServiceWorker();
+    preloadSiteTtsWhenCached();
   }
 
   if (document.readyState === 'loading') {
