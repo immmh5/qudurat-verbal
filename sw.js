@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qudurat-v13';
+const CACHE_NAME = 'qudurat-v14';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -21,6 +21,8 @@ const CORE_ASSETS = [
   './tts/piper_phonemize.data',
   './tts/models/ar_JO-kareem-medium.onnx',
   './tts/models/ar_JO-kareem-medium.onnx.json',
+  './tts/models/ar_JO-clartts-medium.onnx',
+  './tts/models/ar_JO-clartts-medium.onnx.json',
   './tts/NOTICE.txt',
   './icon.svg'
 ];

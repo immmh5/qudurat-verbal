@@ -51,7 +51,7 @@
         <button id="restoreBtn" class="btn ghost block small-btn">استيراد نسخة احتياطية</button>
         <input id="restoreInput" type="file" accept="application/json,.json" class="hidden">
         <div class="muted tiny" id="saveStatus">التقدم يُحفظ على هذا الجهاز</div>
-        <div class="muted tiny">النسخة المعروضة: <strong>v13</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
+        <div class="muted tiny">النسخة المعروضة: <strong>v14</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
         <div class="muted tiny">الصوت العربي (قراءة السؤال والخيارات) يعمل من ملفات الموقع نفسه، بدون سيرفر وبدون إنترنت بعد تجهيز الموقع للعمل بدون اتصال، بقراءة أسرع وحركات خفيفة عند الحاجة فقط.</div>
         <div class="muted tiny">للاستخدام بدون نت: افتح الموقع مرة وهو متصل، ثم من المتصفح اختر "تثبيت/Install" أو "إضافة للشاشة الرئيسية". بعدها يفتح بدون نت.</div>
       </div>
@@ -172,13 +172,36 @@
               <label class="tts-toggle"><input type="checkbox" id="autoSpeakToggle"> تشغيل تلقائي</label>
               <label class="tts-toggle">الصوت
                 <select id="ttsVoiceSelect" class="tts-select">
-                  <option value="site">صوت الموقع (يعمل بدون إنترنت)</option>
+                  <option value="site">صوت الموقع — كريم (أردني طبيعي)</option>
+                  <option value="site-clartts">صوت الموقع — كلار (فصحى كتابية)</option>
                   <option value="browser">صوت المتصفح (احتياطي)</option>
                 </select>
               </label>
+              <label class="tts-toggle">القراءة
+                <select id="ttsReadModeSelect" class="tts-select">
+                  <option value="full">السؤال والخيارات</option>
+                  <option value="smart">القطعة + السؤال (للقطع فقط)</option>
+                  <option value="question">السؤال فقط</option>
+                  <option value="passage">القطعة + السؤال والخيارات</option>
+                  <option value="options">الخيارات فقط</option>
+                </select>
+              </label>
+              <label class="tts-toggle">النطق
+                <select id="ttsTextStyleSelect" class="tts-select">
+                  <option value="clear">مضبوط بالحركات (أدق)</option>
+                  <option value="plain">النص الأصلي بلا إضافة</option>
+                </select>
+              </label>
+              <label class="tts-toggle">التكرار
+                <select id="ttsRepeatSelect" class="tts-select">
+                  <option value="1">مرة</option>
+                  <option value="2">مرتان</option>
+                  <option value="3">ثلاث مرات</option>
+                </select>
+              </label>
               <label class="tts-toggle tts-speed-wrap">السرعة
-                <input id="ttsRateRange" type="range" min="0.8" max="2.5" step="0.05" value="1.3" class="tts-range">
-                <span id="ttsRateLabel" class="tts-rate-label">1.3x</span>
+                <input id="ttsRateRange" type="range" min="0.8" max="2.5" step="0.05" value="1.4" class="tts-range">
+                <span id="ttsRateLabel" class="tts-rate-label">1.4x</span>
               </label>
               <span class="muted tiny" id="ttsVoiceStatus">صوت الموقع جاهز عند أول قراءة.</span>
             </div>

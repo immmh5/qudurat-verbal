@@ -7,3 +7,8 @@ TTS assets bundled with this site (loaded locally; no server or internet needed)
 - Arabic voice model ar_JO-kareem-medium from rhasspy/piper-voices (MIT):
   https://huggingface.co/rhasspy/piper-voices/tree/main/ar/ar_JO/kareem/medium
   ar_JO-kareem-medium.onnx, ar_JO-kareem-medium.onnx.json
+- Arabic voice model ar_JO-clartts-medium (CC BY 4.0, Classical Arabic audiobook
+  read by one male speaker; dataset https://www.clartts.com/):
+  https://huggingface.co/rhasspy/piper-voices/tree/main/ar/ar_JO/clartts/medium
+  ar_JO-clartts-medium.onnx, ar_JO-clartts-medium.onnx.json,
+  ar_JO-clartts-medium.MODEL_CARD

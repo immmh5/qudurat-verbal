@@ -1,43 +1,82 @@
 // Local, offline Arabic TTS engine (Piper / VITS + ONNX Runtime Web).
-// All engine binaries, phonemizer data, and the Arabic voice model are loaded
+// All engine binaries, phonemizer data, and the Arabic voice models are loaded
 // from this folder on the site itself. No server or external network is used.
+//
+// v14: multiple local voices + streaming chunk synthesis so playback can start
+// as soon as the first sentence/chunk is ready instead of waiting for the whole
+// question/passage to finish generating.
 import * as ort from './ort.wasm.min.js';
 import { createPiperPhonemize } from './piper_phonemize.js';
 
 const BASE = new URL('./', import.meta.url);
-const MODEL_NAME = 'ar_JO-kareem-medium';
+
 // Faster, still clear speech: lower Piper's length scale (duration per phoneme).
 const LENGTH_SCALE_FACTOR = 0.85;
-const MODEL_URL = new URL(`./models/${MODEL_NAME}.onnx`, BASE).href;
-const CONFIG_URL = new URL(`./models/${MODEL_NAME}.onnx.json`, BASE).href;
 
-let cfgPromise = null;
-let sessionPromise = null;
+// Bundled offline voices. The model files live in ./models/ next to this file.
+export const VOICES = {
+  kareem: {
+    id: 'kareem',
+    model: 'ar_JO-kareem-medium',
+    label: 'كريم — أردني طبيعي',
+  },
+  clartts: {
+    id: 'clartts',
+    model: 'ar_JO-clartts-medium',
+    label: 'كلار — فصحى كتابية',
+  },
+};
+
+const DEFAULT_VOICE = 'kareem';
+
 let phonemizerPromise = null;
-
 let phonemizeResolve = null;
 let phonemizeChain = Promise.resolve();
 
+const cfgPromises = new Map();
+const sessionPromises = new Map();
+
 const synthCache = new Map();
-const CACHE_MAX_ITEMS = 16;
-const CACHE_MAX_BYTES = 40 * 1024 * 1024;
+const CACHE_MAX_ITEMS = 32;
+const CACHE_MAX_BYTES = 56 * 1024 * 1024;
 let cacheBytes = 0;
 
 export function isSupported() {
   return typeof WebAssembly === 'object' && typeof fetch === 'function';
 }
 
-async function loadCfg() {
-  if (!cfgPromise) {
-    cfgPromise = fetch(CONFIG_URL).then(async (res) => {
+export function getVoices() {
+  return Object.values(VOICES).map((v) => ({ ...v }));
+}
+
+function normalizeVoice(voice) {
+  const id = String(voice || '').trim();
+  return VOICES[id] ? id : DEFAULT_VOICE;
+}
+
+function modelUrls(voiceId) {
+  const model = VOICES[normalizeVoice(voiceId)].model;
+  return {
+    model,
+    modelUrl: new URL(`./models/${model}.onnx`, BASE).href,
+    configUrl: new URL(`./models/${model}.onnx.json`, BASE).href,
+  };
+}
+
+async function loadCfg(voiceId) {
+  const id = normalizeVoice(voiceId);
+  if (!cfgPromises.has(id)) {
+    const { configUrl } = modelUrls(id);
+    const p = fetch(configUrl).then(async (res) => {
       if (!res.ok) throw new Error('تعذر تحميل إعدادات الصوت: ' + res.status);
       return res.json();
     }).catch((e) => {
-      cfgPromise = null;
+      cfgPromises.delete(id);
       throw e;
     });
+    cfgPromises.set(id, p);
   }
-  return cfgPromise;
+  return cfgPromises.get(id);
 }
 
 function getPhonemizer() {
@@ -100,30 +139,34 @@ function phonemize(text, cfg) {
   return phonemizeChain;
 }
 
-async function getSession(cfg) {
-  if (!sessionPromise) {
-    sessionPromise = (async () => {
+async function getSession(voiceId) {
+  const id = normalizeVoice(voiceId);
+  if (!sessionPromises.has(id)) {
+    const { modelUrl } = modelUrls(id);
+    const p = (async () => {
       ort.env.wasm.wasmPaths = new URL('./', BASE).href;
       ort.env.wasm.numThreads = 1;
-      const res = await fetch(MODEL_URL);
+      const res = await fetch(modelUrl);
       if (!res.ok) throw new Error('تعذر تحميل صوت الموقع: ' + res.status);
       const modelBuffer = await res.arrayBuffer();
       return await ort.InferenceSession.create(modelBuffer);
     })().catch((e) => {
-      sessionPromise = null;
+      sessionPromises.delete(id);
       throw e;
     });
+    sessionPromises.set(id, p);
   }
-  return sessionPromise;
+  return sessionPromises.get(id);
 }
 
-export async function preload() {
-  const cfg = await loadCfg();
-  await Promise.all([getPhonemizer(cfg), getSession(cfg)]);
-  return { voice: MODEL_NAME, sampleRate: cfg.audio.sample_rate };
+export async function preload(voice = DEFAULT_VOICE) {
+  const id = normalizeVoice(voice);
+  const cfg = await loadCfg(id);
+  await Promise.all([getPhonemizer(), getSession(id)]);
+  return { voice: id, model: VOICES[id].model, sampleRate: cfg.audio.sample_rate };
 }
 
-function splitForTts(text, maxLen = 260) {
+function splitForTts(text, maxLen = 220) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (!t) return [];
   if (t.length <= maxLen) return [t];
@@ -224,35 +267,79 @@ function cachePut(key, blob) {
   }
 }
 
+async function runPcm(text, cfg, session) {
+  const phonemeData = await phonemize(text, cfg);
+  const ids = phonemeData.phoneme_ids;
+  const feeds = {
+    input: new ort.Tensor('int64', BigInt64Array.from(ids.map((x) => BigInt(x))), [1, ids.length]),
+    input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)])),
+    scales: new ort.Tensor('float32', [
+      cfg.inference.noise_scale,
+      cfg.inference.length_scale * LENGTH_SCALE_FACTOR,
+      cfg.inference.noise_w,
+    ]),
+  };
+  const result = await session.run(feeds);
+  return new Float32Array(result.output.data);
+}
+
+function chunkWavBlob(pcm, sampleRate) {
+  const { buffer } = makeWav([pcm], sampleRate, 0);
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+// Streaming synthesis: calls opts.onChunk(wavBlob, index, total) as soon as
+// each chunk is ready. Chunks are cached separately so repeated questions and
+// partially cached passages are instant. Returns the array of chunk blobs.
+export async function synthesizeStream(text, opts = {}) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const voiceId = normalizeVoice(opts.voice);
+  const cfg = await loadCfg(voiceId);
+  const chunks = splitForTts(clean, opts.maxLen || 220);
+  const session = await getSession(voiceId);
+  const out = [];
+  for (let i = 0; i < chunks.length; i++) {
+    if (opts.isCancelled && opts.isCancelled()) return out;
+    if (opts.onProgress) opts.onProgress(i, chunks.length);
+    const key = `c|${voiceId}|${chunks[i]}`;
+    let blob = cacheGet(key)?.blob;
+    if (!blob) {
+      const pcm = await runPcm(chunks[i], cfg, session);
+      if (opts.isCancelled && opts.isCancelled()) return out;
+      blob = chunkWavBlob(pcm, cfg.audio.sample_rate);
+      cachePut(key, blob);
+    }
+    out.push(blob);
+    if (opts.onChunk) opts.onChunk(blob, i, chunks.length);
+    if (opts.onProgress) opts.onProgress(i + 1, chunks.length);
+  }
+  if (opts.onProgress) opts.onProgress(chunks.length, chunks.length);
+  return out;
+}
+
+// Whole-text synthesis (kept for compatibility). Returns one WAV blob.
 export async function synthesize(text, opts = {}) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean) throw new Error('النص فارغ');
-  const cached = cacheGet(clean);
+  const voiceId = normalizeVoice(opts.voice);
+  const fullKey = `f|${voiceId}|${clean}`;
+  const cached = cacheGet(fullKey);
   if (cached) {
     if (opts.onProgress) opts.onProgress(1, 1);
     return cached.blob;
   }
 
-  const cfg = await loadCfg();
-  const chunks = splitForTts(clean);
+  const cfg = await loadCfg(voiceId);
+  const chunks = splitForTts(clean, opts.maxLen || 220);
   const segments = [];
-  const session = await getSession(cfg);
+  const session = await getSession(voiceId);
   for (let i = 0; i < chunks.length; i++) {
     if (opts.onProgress) opts.onProgress(i, chunks.length);
-    const phonemeData = await phonemize(chunks[i], cfg);
-    const ids = phonemeData.phoneme_ids;
-    const feeds = {
-      input: new ort.Tensor('int64', BigInt64Array.from(ids.map((x) => BigInt(x))), [1, ids.length]),
-      input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)])),
-      scales: new ort.Tensor('float32', [
-        cfg.inference.noise_scale,
-        cfg.inference.length_scale * LENGTH_SCALE_FACTOR,
-        cfg.inference.noise_w,
-      ]),
-    };
-    const result = await session.run(feeds);
-    const pcm = result.output.data;
-    segments.push(new Float32Array(pcm));
+    const pcm = await runPcm(chunks[i], cfg, session);
+    segments.push(pcm);
+    const chunkKey = `c|${voiceId}|${chunks[i]}`;
+    if (!cacheGet(chunkKey)) cachePut(chunkKey, chunkWavBlob(pcm, cfg.audio.sample_rate));
   }
   if (opts.onProgress) opts.onProgress(chunks.length, chunks.length);
 
@@ -260,7 +347,7 @@ export async function synthesize(text, opts = {}) {
   const gapSamples = segments.length > 1 ? Math.round(sampleRate * 0.14) : 0;
   const { buffer } = makeWav(segments, sampleRate, gapSamples);
   const blob = new Blob([buffer], { type: 'audio/wav' });
-  cachePut(clean, blob);
+  cachePut(fullKey, blob);
   return blob;
 }
 
