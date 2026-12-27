@@ -256,6 +256,7 @@ button { font: inherit; color: inherit; }
 }
 .badge.soft { background: #edf3f0; color: #4f6f62; }
 .badge.warn { background: var(--warn-soft); color: #8a6320; }
+.badge.unconfirmed { background: #f3ecfa; color: #5b3a86; border: 1px solid #d9c9ee; }
 .q-progress { color: var(--muted); font-size: 0.9rem; display: flex; gap: 12px; align-items: center; }
 .timer {
   font-variant-numeric: tabular-nums;
@@ -371,6 +372,25 @@ button { font: inherit; color: inherit; }
 
 .option-btn.dim { opacity: 0.72; }
 
+.option-btn.unconfirmed-source {
+  border-style: dashed;
+  border-color: #b494d8;
+  background: #faf6ff;
+  box-shadow: inset 0 0 0 1px #d9c9ee;
+}
+.option-btn.unconfirmed-source .option-key { background: #eadff7; color: #5b3a86; }
+.option-tag {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.unconfirmed-tag { background: #f3ecfa; color: #5b3a86; border: 1px solid #d9c9ee; }
+
 /* Feedback */
 .feedback {
   margin-top: 16px;
@@ -382,7 +402,10 @@ button { font: inherit; color: inherit; }
 .feedback.good { background: #eef7f2; border-color: #cfe2d8; color: #335e4c; }
 .feedback.bad { background: #fbf2f2; border-color: #ecd8d8; color: #7d4a4a; }
 .feedback.neutral { background: #f8f5ef; border-color: #e8e0d3; color: #5a6572; }
+.feedback.unconfirmed { background: #f7f1fc; border-color: #dfd0f0; color: #52346f; }
 .feedback strong { font-weight: 700; }
+.unconfirmed-detail { margin-top: 6px; line-height: 1.8; }
+.unconfirmed-warning { display: inline-block; margin-top: 4px; font-weight: 600; }
 
 /* Actions */
 .q-actions {
@@ -473,6 +496,9 @@ kbd {
 .status-ok { color: #4f7f68; }
 .status-bad { color: #a45a5a; }
 .status-none { color: #8a7a55; }
+.status-neutral { color: var(--muted); }
+.status-good { color: #4f7f68; }
+.status-unconfirmed { color: #6a4691; font-weight: 600; }
 .status-new { color: var(--muted); }
 
 @media (max-width: 1100px) {

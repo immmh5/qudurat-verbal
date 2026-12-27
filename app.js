@@ -18,6 +18,7 @@
     lastSavedAt: null,
     selectedMistakeIds: {}, // qid -> true (manual selection in mistakes page)
     sectionMap: null,       // additive overlay: test_number + form question number -> section/kind/passage flag
+    idAliases: {},          // additive: old v11 new-s89 ids -> current ids (progress migration)
     userAnswers: {},        // qid -> { choice, at, source:'من المستخدم' } (device-only, additive)
     blankReopenQids: new Set(), // questions reopened from review/mistakes: show blank, keep attempts
     updateWorker: null,     // waiting service worker, if any
@@ -68,6 +69,7 @@
     setCorrectBtn: document.getElementById('setCorrectBtn'),
     userAnswerPicker: document.getElementById('userAnswerPicker'),
     qNoAnswerBadge: document.getElementById('qNoAnswerBadge'),
+    qUnconfirmedAnswerBadge: document.getElementById('qUnconfirmedAnswerBadge'),
     qCounter: document.getElementById('qCounter'),
     timer: document.getElementById('timer'),
     progressBar: document.getElementById('progressBar'),
@@ -137,6 +139,34 @@
   function hasCorrect(q) {
     return q && typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '' && !q.needs_review_for_answer;
   }
+  function unconfirmedSourceName(q) {
+    if (!q) return '';
+    const st = Number(q._answerStatus);
+    const src = q._answerSource || '';
+    const conf = q._answerConfidence || '';
+    if (st === 7 || src === 'AI') return conf ? `AI (ثقة ${conf})` : 'AI (ثقة غير محددة)';
+    if (st === 1) return 'أزرق سماوي من إيهاب';
+    if (st === 2) return 'أخضر من إيهاب';
+    if (st === 4) return 'خط تحت الجواب من إيهاب';
+    if (st === 6) return 'لون غير محدد من إيهاب';
+    if (src === 'إيهاب') return q._answerStatusLabel ? `إيهاب (${q._answerStatusLabel})` : 'إيهاب';
+    return q._answerStatusLabel || src || 'المصدر';
+  }
+  function optionTextByLabel(q, label) {
+    const opt = (q && q.options ? q.options : []).find(o => o.label === label);
+    return opt ? opt.text : '';
+  }
+  function unconfirmedSourceNoteHtml(q) {
+    const note = (q && (q._sourceNote || q._answerNote)) || '';
+    return note ? ` <span class="muted">(${esc(note)})</span>` : '';
+  }
+  function unconfirmedDetailsHtml(q, prefix) {
+    if (!q || !q._sourceUnconfirmedLabel) return '';
+    const label = q._sourceUnconfirmedLabel;
+    const text = optionTextByLabel(q, label);
+    const head = prefix || 'جواب غير مؤكد';
+    return `<strong>${esc(head)} — ${esc(unconfirmedSourceName(q))}:</strong> ${esc(label)}${text ? ' — ' + esc(text) : ''}${unconfirmedSourceNoteHtml(q)}`;
+  }
   function isNewSet(q) {
     return !!(q && q._set === 'new');
   }
@@ -155,7 +185,19 @@
     // Snapshot the source answer once so the additive overlay can be re-applied safely.
     q._sourceCorrectAnswer = (typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '') ? q.correct_answer.trim() : null;
     q._sourceNeedsReview = !!raw.needs_review_for_answer;
-    // treat as no-answer when null / needs review
+    // Unconfirmed source answers (Ehab colors or AI) stay separate from confirmed answers.
+    const hasUnconfirmedSource = raw.has_confirmed_answer === false || q._sourceNeedsReview;
+    q._sourceUnconfirmedLabel = (hasUnconfirmedSource && typeof raw.source_answer_label === 'string' && raw.source_answer_label.trim())
+      ? raw.source_answer_label.trim() : null;
+    q._sourceUnconfirmedAnswer = (hasUnconfirmedSource && typeof raw.source_answer === 'string' && raw.source_answer.trim())
+      ? raw.source_answer.trim() : null;
+    q._answerStatus = (raw.answer_status != null ? Number(raw.answer_status) : null);
+    q._answerStatusLabel = raw.answer_status_label || null;
+    q._answerSource = raw.answer_source || null;
+    q._answerConfidence = raw.answer_confidence || null;
+    q._sourceNote = raw.source_note || null;
+    q._answerNote = raw.answer_note || null;
+    // treat as no-answer when null / needs review (unconfirmed answers are not auto-graded)
     q._hasAnswer = q._sourceCorrectAnswer !== null && !q._sourceNeedsReview;
     // derive test/model labels
     q._test = q.test_number ?? null;
@@ -207,6 +249,8 @@
     121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,149
   ]);
   const USER_ANSWERS_KEY = 'qudurat_user_answers_v1';
+  const USER_ANSWERS_ALIAS_KEY = 'qudurat_user_answers_alias_v12';
+  const ID_ALIAS_VERSION = 'v12';
 
   function sectionMapKey(q) {
     if (q.test_number === 16) return String(q.model_number) + '-' + String(q.question_number);
@@ -225,10 +269,62 @@
   function sectionNumber(q) {
     return isUncertainSection(q) ? null : Number(q._sectionInfo.section);
   }
+  function aliasQid(id) {
+    const aliases = state.idAliases || {};
+    return Object.prototype.hasOwnProperty.call(aliases, id) ? aliases[id] : id;
+  }
+  function remapKeyedObject(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return obj;
+    const out = {};
+    for (const [oldId, val] of Object.entries(obj)) {
+      const newId = aliasQid(oldId);
+      if (!Object.prototype.hasOwnProperty.call(out, newId)) {
+        out[newId] = val;
+      } else if (Array.isArray(out[newId]) && Array.isArray(val)) {
+        out[newId] = out[newId].concat(val);
+      }
+    }
+    return out;
+  }
+  function remapProgressAliases(p) {
+    if (!p || typeof p !== 'object') return p;
+    if (p.id_alias_version === ID_ALIAS_VERSION) return p;
+    if (!state.idAliases || !Object.keys(state.idAliases).length) return p;
+    const out = { ...p };
+    for (const field of ['answers', 'mistakes', 'attemptsByQid', 'reviews', 'userAnswers']) {
+      if (out[field] && typeof out[field] === 'object') {
+        const remapped = remapKeyedObject(out[field]);
+        if (field === 'mistakes') {
+          for (const [id, m] of Object.entries(remapped)) if (m && typeof m === 'object') m.qid = id;
+        }
+        if (field === 'attemptsByQid') {
+          for (const [id, arr] of Object.entries(remapped)) {
+            if (Array.isArray(arr)) arr.forEach(a => { if (a && typeof a === 'object') a.qid = id; });
+          }
+        }
+        out[field] = remapped;
+      }
+    }
+    if (out.last_position && Array.isArray(out.last_position.questionIds)) {
+      out.last_position = { ...out.last_position, questionIds: out.last_position.questionIds.map(aliasQid) };
+    }
+    out.id_alias_version = ID_ALIAS_VERSION;
+    return out;
+  }
   function loadUserAnswers() {
     try {
       const raw = localStorage.getItem(USER_ANSWERS_KEY);
-      state.userAnswers = raw ? (JSON.parse(raw) || {}) : {};
+      const parsed = raw ? (JSON.parse(raw) || {}) : {};
+      const marked = localStorage.getItem(USER_ANSWERS_ALIAS_KEY) === ID_ALIAS_VERSION;
+      if (!marked && state.idAliases && Object.keys(state.idAliases).length) {
+        state.userAnswers = remapKeyedObject(parsed);
+        try {
+          localStorage.setItem(USER_ANSWERS_KEY, JSON.stringify(state.userAnswers));
+          localStorage.setItem(USER_ANSWERS_ALIAS_KEY, ID_ALIAS_VERSION);
+        } catch (e2) { /* keep in-memory migration */ }
+      } else {
+        state.userAnswers = parsed;
+      }
     } catch (e) { state.userAnswers = {}; }
   }
   function saveUserAnswers() {
@@ -250,6 +346,8 @@
         q._sectionUncertain = isUncertainSection(q);
       }
       const sourceConfirmed = !!q._sourceCorrectAnswer && !q._sourceNeedsReview;
+      q._hasConfirmedAnswer = sourceConfirmed;
+      if (sourceConfirmed) q._sourceUnconfirmedLabel = null;
       const ua = state.userAnswers[q._id];
       q._userAnswer = null;
       q.correct_answer = sourceConfirmed ? q._sourceCorrectAnswer : null;
@@ -603,7 +701,7 @@
     try {
       const raw = localStorage.getItem('qudurat_progress_v1') || localStorage.getItem('qudurat_progress_backup');
       if (!raw) return null;
-      return JSON.parse(raw);
+      return remapProgressAliases(JSON.parse(raw));
     } catch { return null; }
   }
   function saveLocalProgress() {
@@ -641,6 +739,7 @@
     }
     return {
       version: 3,
+      id_alias_version: ID_ALIAS_VERSION,
       updated_at: nowIso(),
       last_position: state.session ? {
         mode: state.mode,
@@ -666,8 +765,8 @@
   }
 
   function mergeProgress(localRaw, serverRaw) {
-    const local = migrateProgressData(localRaw);
-    const server = migrateProgressData(serverRaw);
+    const local = migrateProgressData(remapProgressAliases(localRaw));
+    const server = migrateProgressData(remapProgressAliases(serverRaw));
     if (!local && !server) return null;
     if (!local) return server;
     if (!server) return local;
@@ -794,7 +893,24 @@
     if (els.qSection) els.qSection.textContent = sectionLabel(q);
     els.qType.textContent = q._kind || q.type || 'غير مصنف';
     if (els.qUserAnswerBadge) els.qUserAnswerBadge.classList.toggle('hidden', !q._userAnswer);
-    els.qNoAnswerBadge.classList.toggle('hidden', !!q._hasAnswer || !!q._userAnswer);
+    const hasUnconfirmedSource = !!q._sourceUnconfirmedLabel;
+    const hideAnswerForTest = state.mode === 'test' && !state.session?.finished;
+    if (els.qUnconfirmedAnswerBadge) {
+      if (hasUnconfirmedSource) {
+        const sourceName = unconfirmedSourceName(q);
+        els.qUnconfirmedAnswerBadge.textContent = hideAnswerForTest
+          ? `جواب غير مؤكد متوفر — ${sourceName}`
+          : `جواب غير مؤكد: ${q._sourceUnconfirmedLabel} — ${sourceName}`;
+        els.qUnconfirmedAnswerBadge.classList.remove('hidden');
+      } else {
+        els.qUnconfirmedAnswerBadge.textContent = '';
+        els.qUnconfirmedAnswerBadge.classList.add('hidden');
+      }
+    }
+    if (els.qNoAnswerBadge) {
+      els.qNoAnswerBadge.textContent = q._answerStatus === 5 ? 'لا يوجد جواب في المصدر' : 'بدون إجابة مؤكدة';
+      els.qNoAnswerBadge.classList.toggle('hidden', !!q._hasAnswer || hasUnconfirmedSource || !!q._userAnswer);
+    }
     const qText = (q.question && String(q.question).trim()) ? q.question : 'نص السؤال غير موجود في المصدر';
     els.questionText.textContent = qText;
 
@@ -880,17 +996,20 @@
       const isChosen = chosen === opt.label;
       const isCorrect = q._hasAnswer && opt.label === q.correct_answer;
       const isWrongChosen = showResult && isChosen && q._hasAnswer && chosen !== q.correct_answer;
+      const isUnconfirmedSource = showResult && !!q._sourceUnconfirmedLabel && opt.label === q._sourceUnconfirmedLabel;
 
       if (isChosen) btn.classList.add('selected');
       if (showResult && isCorrect) btn.classList.add('correct');
       if (isWrongChosen) btn.classList.add('wrong');
-      if (showResult && q._hasAnswer && !isCorrect && !isWrongChosen) btn.classList.add('dim');
+      if (isUnconfirmedSource) btn.classList.add('unconfirmed-source');
+      if (showResult && q._hasAnswer && !isCorrect && !isWrongChosen && !isUnconfirmedSource) btn.classList.add('dim');
       // allow multiple attempts in learn/flash; lock only finished test
       if (state.mode === 'test' && state.session?.finished) btn.disabled = true;
 
       btn.innerHTML = `
         <span class="option-key">${esc(opt.label || (i+1))}</span>
         <span class="option-text">${esc(opt.text)}</span>
+        ${isUnconfirmedSource ? `<span class="option-tag unconfirmed-tag">جواب غير مؤكد — ${esc(unconfirmedSourceName(q))}</span>` : ''}
       `;
       btn.addEventListener('click', () => onChoose(opt.label));
       els.optionsList.appendChild(btn);
@@ -911,7 +1030,11 @@
   }
 
   function noAnswerNote(q) {
-    return q && q.answer_note ? ` <span class="muted">(${esc(q.answer_note)})</span>` : '';
+    return q && q._answerNote ? ` <span class="muted">(${esc(q._answerNote)})</span>` : '';
+  }
+  function unconfirmedBlock(q) {
+    if (!q || !q._sourceUnconfirmedLabel) return '';
+    return `<div class="unconfirmed-detail">${unconfirmedDetailsHtml(q, 'جواب غير مؤكد من المصدر (غير معتمد للتصحيح)')}</div>`;
   }
 
   function renderFeedback(q) {
@@ -933,7 +1056,11 @@
       els.revealBtn.textContent = revealed ? 'إخفاء الجواب' : 'أظهر الجواب';
       if (!revealed) return;
       if (!q._hasAnswer) {
-        showFeedback('neutral', `<strong>لا توجد إجابة مؤكدة</strong> لهذا السؤال في المصدر.${noAnswerNote(q)} راجعه يدويًا عند توفر الإجابة.`);
+        if (q._sourceUnconfirmedLabel) {
+          showFeedback('unconfirmed', `${unconfirmedDetailsHtml(q, 'جواب غير مؤكد')}. <span class="unconfirmed-warning">هذا الجواب غير مؤكد ولا يُعتمد للتصحيح.</span>`);
+        } else {
+          showFeedback('neutral', `<strong>لا توجد إجابة مؤكدة</strong> لهذا السؤال في المصدر.${noAnswerNote(q)} راجعه يدويًا عند توفر الإجابة.`);
+        }
       } else {
         showFeedback('neutral', `<strong>الإجابة الصحيحة:</strong> ${esc(q.correct_answer)}${q.correct_evidence ? ` <span class="muted">(${esc(q.correct_evidence)})</span>` : ''}`);
       }
@@ -942,7 +1069,11 @@
 
     if (!a || a.choice == null) {
       if (!q._hasAnswer) {
-        showFeedback('neutral', `<strong>تنبيه:</strong> هذا السؤال بدون إجابة صحيحة مؤكدة.${noAnswerNote(q)} يمكنك مذاكرته، لكن لن يتم تصحيحه.`);
+        if (q._sourceUnconfirmedLabel) {
+          showFeedback('unconfirmed', `<strong>تنبيه:</strong> هذا السؤال بدون إجابة مؤكدة ولن يتم تصحيحه.${unconfirmedBlock(q)}`);
+        } else {
+          showFeedback('neutral', `<strong>تنبيه:</strong> هذا السؤال بدون إجابة صحيحة مؤكدة.${noAnswerNote(q)} يمكنك مذاكرته، لكن لن يتم تصحيحه.`);
+        }
       }
       return;
     }
@@ -954,7 +1085,11 @@
 
     // learn mode or finished test
     if (!q._hasAnswer) {
-      showFeedback('neutral', `<strong>تم حفظ اختيارك (${esc(a.choice)}).</strong> هذا السؤال بدون إجابة مؤكدة في المصدر، لذلك لا يوجد تصحيح.${noAnswerNote(q)}`);
+      if (q._sourceUnconfirmedLabel) {
+        showFeedback('unconfirmed', `<strong>تم حفظ اختيارك (${esc(a.choice)}).</strong> لا توجد إجابة مؤكدة، لذلك لا يوجد تصحيح.${unconfirmedBlock(q)}`);
+      } else {
+        showFeedback('neutral', `<strong>تم حفظ اختيارك (${esc(a.choice)}).</strong> هذا السؤال بدون إجابة مؤكدة في المصدر، لذلك لا يوجد تصحيح.${noAnswerNote(q)}`);
+      }
       return;
     }
 
@@ -1389,7 +1524,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v11');
+      const cache = await caches.open('qudurat-v12');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json', './speech_text.json', './data/speech_text.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
@@ -1810,6 +1945,7 @@
   function exportUserAnswers() {
     const payload = {
       app: 'qudurat-user-answers', version: 1, exportedAt: nowIso(),
+      id_alias_version: ID_ALIAS_VERSION,
       note: 'إجابات حددها المستخدم على هذا الجهاز فقط — لا تُكتب إلى questions.json',
       user_answers: state.userAnswers || {},
     };
@@ -1828,7 +1964,9 @@
       const incoming = data && (data.user_answers || data.answers);
       if (!incoming || typeof incoming !== 'object') throw new Error('الملف لا يحتوي على إجابات المستخدم');
       let n = 0;
-      for (const [qid, v] of Object.entries(incoming)) {
+      const isCurrentAliasVersion = data && data.id_alias_version === ID_ALIAS_VERSION;
+      for (const [rawQid, v] of Object.entries(incoming)) {
+        const qid = isCurrentAliasVersion ? rawQid : aliasQid(rawQid);
         const choice = v && (v.choice ?? v.answer ?? v.label);
         if (!qid || choice == null || state.userAnswers[qid]) continue; // additive: never replace existing
         state.userAnswers[qid] = { choice: String(choice), at: (v && v.at) || nowIso(), source: 'من المستخدم' };
@@ -1940,7 +2078,7 @@
     els.questionView.classList.add('hidden');
     els.resultView.classList.remove('hidden');
     els.resultTitle.textContent = reason || 'نتيجة الجلسة';
-    els.resultSummary.textContent = `أجبت على ${answered} من ${total}. ${ungraded ? `(${ungraded} سؤال بدون إجابة مؤكدة لم يُحتسب ضمن التصحيح).` : ''}`;
+    els.resultSummary.textContent = `أجبت على ${answered} من ${total}. ${ungraded ? `(${ungraded} سؤال بدون إجابة مؤكدة — وتشمل ما له جواب غير مؤكد من المصدر — لم يُحتسب ضمن التصحيح).` : ''}`;
     els.resultGrid.innerHTML = `
       <div class="result-card"><div class="label">الإجمالي</div><div class="value">${total}</div></div>
       <div class="result-card"><div class="label">صحيح</div><div class="value">${correct}</div></div>
@@ -1959,7 +2097,7 @@
       return a && a.choice != null && q._hasAnswer && a.choice !== q.correct_answer;
     });
     if (!wrongQs.length) {
-      alert('ما فيه أخطاء تراجعها في هذه الجلسة (أو الأسئلة بدون إجابة مؤكدة).');
+      alert('ما فيه أخطاء تراجعها في هذه الجلسة (أو الأسئلة بدون إجابة مؤكدة / بجواب غير مؤكد).');
       return;
     }
     wrongQs.forEach(q => state.blankReopenQids.add(q._id));
@@ -2053,13 +2191,31 @@
     throw (lastErr || new Error('تعذر تحميل الأسئلة'));
   }
 
+  async function fetchNewSetPayload(sources) {
+    let lastErr = null;
+    for (const src of sources) {
+      try {
+        const res = await fetch(src, { cache: 'default' });
+        if (!res.ok) { lastErr = new Error('HTTP ' + res.status + ' (' + src + ')'); continue; }
+        const data = await res.json();
+        const arr = Array.isArray(data) ? data : (Array.isArray(data.questions) ? data.questions : []);
+        if (!arr.length) { lastErr = new Error('ملف الأسئلة فارغ: ' + src); continue; }
+        return { questions: arr, idAliases: (data && data.id_aliases && typeof data.id_aliases === 'object') ? data.id_aliases : {} };
+      } catch (e) { lastErr = e; }
+    }
+    throw (lastErr || new Error('تعذر تحميل الأسئلة الجديدة'));
+  }
+
   async function loadQuestions() {
     // Works for local python server AND static hosting (GitHub Pages/Netlify) AND offline (service worker/cache).
     // Old kept questions stay first; new_questions.json is appended below them (additive, optional if missing).
     const oldArr = await fetchQuestionArray(['./questions.json', './data/questions.json', '/data/questions.json', '/api/questions']);
     let newArr = [];
+    state.idAliases = {};
     try {
-      newArr = await fetchQuestionArray(['./new_questions.json', './data/new_questions.json', '/data/new_questions.json']);
+      const newPayload = await fetchNewSetPayload(['./new_questions.json', './data/new_questions.json', '/data/new_questions.json']);
+      newArr = newPayload.questions;
+      state.idAliases = newPayload.idAliases || {};
     } catch (e) {
       console.warn('new_questions.json not loaded:', e);
     }
@@ -2169,13 +2325,20 @@
       const a = state.answers[q._id];
       const m = state.mistakes[q._id];
       const inMistakes = m && m.inMistakes;
+      const unconf = q._sourceUnconfirmedLabel
+        ? `<span class="status-unconfirmed">جواب غير مؤكد (${esc(q._sourceUnconfirmedLabel)}) — ${esc(unconfirmedSourceName(q))}</span>`
+        : '';
       let status = '<span class="status-neutral">لم يُجب</span>';
       if (a && a.choice != null) {
-        if (!q._hasAnswer) status = `<span class="status-neutral">محفوظ (${esc(a.choice)})</span>`;
+        if (!q._hasAnswer) status = `<span class="status-neutral">محفوظ (${esc(a.choice)})</span>${unconf ? ' ' + unconf : ''}`;
         else if (a.choice === q.correct_answer) status = `<span class="status-good">صحيح (${esc(a.choice)})</span>`;
         else status = `<span class="status-bad">غلط (${esc(a.choice)})</span>`;
       } else if (!q._hasAnswer && !q._userAnswer) {
-        status = '<span class="status-none">بدون إجابة مؤكدة</span>';
+        status = q._sourceUnconfirmedLabel
+          ? unconf
+          : `<span class="status-none">${q._answerStatus === 5 ? 'لا يوجد جواب في المصدر' : 'بدون إجابة مؤكدة'}</span>`;
+      } else if (unconf) {
+        status = `${status} ${unconf}`;
       }
       const rev = inMistakes ? '<span class="status-bad" style="margin-inline-start:6px">• في الأخطاء</span>' : '';
       const active = (state.session && currentQuestion() && currentQuestion()._id === q._id) ? 'active' : '';
@@ -2257,8 +2420,11 @@
       if (a[1].isNew !== b[1].isNew) return a[1].isNew ? 1 : -1;
       return a[1].order - b[1].order;
     });
-    const total = entries.reduce((s,e) => s + e[1].missing.length, 0);
-    els.noAnswerList.innerHTML = `<div class="muted small" style="margin-bottom:8px">الإجمالي: ${total} سؤال</div>` + (entries.length ? entries.map(([key, v]) => `
+    const allMissing = entries.flatMap(e => e[1].missing);
+    const total = allMissing.length;
+    const withUnconfirmed = allMissing.filter(q => !!q._sourceUnconfirmedLabel).length;
+    const withoutSource = total - withUnconfirmed;
+    els.noAnswerList.innerHTML = `<div class="muted small" style="margin-bottom:8px">الإجمالي: ${total} سؤال — منها ${withUnconfirmed} بجواب غير مؤكد من المصدر (يظهر موسومًا بمصدره وغير معتمد للتصحيح)، و${withoutSource} بلا جواب في المصدر.</div>` + (entries.length ? entries.map(([key, v]) => `
       <button class="test-item" data-no-answer-key="${esc(key)}">
         <span class="test-item-title">${esc(v.label)}</span>
         <span class="test-item-meta">${v.missing.length} من ${v.all.length}</span>
@@ -2275,7 +2441,7 @@
         hideNoAnswerPage();
         startSession('learn', qs, 0);
         els.pageTitle.textContent = `بدون إجابة مؤكدة — ${label}`;
-        els.pageSubtitle.textContent = `${qs.length} سؤال للمذاكرة بدون تصحيح.`;
+        els.pageSubtitle.textContent = `${qs.length} سؤال للمذاكرة بدون تصحيح؛ الإجابات غير المؤكدة تظهر مع مصدرها ووسم عدم التأكيد.`;
       });
     });
   }
@@ -2514,7 +2680,6 @@
     bindEvents();
     initTTS();
     try { await loadSectionMap(); } catch (e) { console.warn('section map load failed', e); }
-    loadUserAnswers();
     try {
       await loadQuestions();
     } catch (e) {
@@ -2526,6 +2691,8 @@
         <p class="muted small">${esc(e.message || e)}</p>`;
       return;
     }
+    loadUserAnswers();
+    applySectionOverlay();
 
     const local = loadLocalProgress();
     const server = await loadServerProgress();
