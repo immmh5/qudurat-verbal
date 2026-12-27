@@ -38,6 +38,7 @@
     continueBtn: document.getElementById('continueBtn'),
     reviewPageBtn: document.getElementById('reviewPageBtn'),
     noAnswerBtn: document.getElementById('noAnswerBtn'),
+    noAnswerBtnCount: document.getElementById('noAnswerBtnCount'),
     noAnswerPanel: document.getElementById('noAnswerPanel'),
     noAnswerList: document.getElementById('noAnswerList'),
     noAnswerCloseBtn: document.getElementById('noAnswerCloseBtn'),
@@ -58,6 +59,8 @@
     statAnswered: document.getElementById('statAnswered'),
     statCorrect: document.getElementById('statCorrect'),
     statNoAnswer: document.getElementById('statNoAnswer'),
+    statNoAnswerBreakdown: document.getElementById('statNoAnswerBreakdown'),
+    unconfirmedBreakdownGrid: document.getElementById('unconfirmedBreakdownGrid'),
     modeSwitch: document.getElementById('modeSwitch'),
     emptyState: document.getElementById('emptyState'),
     questionView: document.getElementById('questionView'),
@@ -166,6 +169,97 @@
     const text = optionTextByLabel(q, label);
     const head = prefix || 'جواب غير مؤكد';
     return `<strong>${esc(head)} — ${esc(unconfirmedSourceName(q))}:</strong> ${esc(label)}${text ? ' — ' + esc(text) : ''}${unconfirmedSourceNoteHtml(q)}`;
+  }
+  const UNCONFIRMED_TYPES = [
+    { key: 'blue', label: 'أزرق سماوي من إيهاب', short: 'أزرق', cls: 'unconfirm-blue' },
+    { key: 'green', label: 'أخضر من إيهاب', short: 'أخضر', cls: 'unconfirm-green' },
+    { key: 'underline', label: 'خط تحت الجواب من إيهاب', short: 'خط تحت الجواب', cls: 'unconfirm-underline' },
+    { key: 'unspecified', label: 'لون غير محدد من إيهاب', short: 'لون غير محدد', cls: 'unconfirm-unspecified' },
+    { key: 'ai', label: 'AI غير مضمون', short: 'AI', cls: 'unconfirm-ai' },
+    { key: 'none', label: 'بدون جواب في المصدر', short: 'بدون جواب', cls: 'unconfirm-none' },
+    { key: 'other', label: 'غير مؤكد (مصدر آخر)', short: 'آخر', cls: 'unconfirm-other' },
+  ];
+  function unconfirmedTypeKey(q) {
+    if (!q || q._hasAnswer) return null;
+    const st = Number(q._answerStatus);
+    if (st === 7) return 'ai';
+    if (st === 1) return 'blue';
+    if (st === 2) return 'green';
+    if (st === 4) return 'underline';
+    if (st === 6) return 'unspecified';
+    if (st === 5) return 'none';
+    if (q._sourceUnconfirmedLabel) return 'other';
+    return 'none';
+  }
+  function unconfirmedBreakdown(questions) {
+    const counts = {};
+    let confirmed = 0;
+    let total = 0;
+    for (const q of (questions || [])) {
+      total++;
+      if (q && q._hasAnswer) { confirmed++; continue; }
+      const k = unconfirmedTypeKey(q) || 'none';
+      counts[k] = (counts[k] || 0) + 1;
+    }
+    return { total, confirmed, unconfirmed: total - confirmed, counts };
+  }
+  function aiConfidenceCounts(questions) {
+    const c = { high: 0, medium: 0, low: 0, unknown: 0 };
+    for (const q of (questions || [])) {
+      if (unconfirmedTypeKey(q) !== 'ai') continue;
+      const conf = q._answerConfidence;
+      if (conf === 'عالية') c.high++;
+      else if (conf === 'متوسطة') c.medium++;
+      else if (conf === 'ضعيفة') c.low++;
+      else c.unknown++;
+    }
+    return c;
+  }
+  function typeBreakdownChipsHtml(counts, opts) {
+    const compact = !!(opts && opts.compact);
+    const showZero = !!(opts && opts.showZero);
+    const parts = [];
+    for (const def of UNCONFIRMED_TYPES) {
+      const n = (counts && counts[def.key]) || 0;
+      if (def.key === 'other' && !n) continue;
+      if (!n && !showZero) continue;
+      const label = compact ? def.short : def.label;
+      parts.push(`<span class="type-chip ${def.cls}">${esc(label)}: <strong>${n}</strong></span>`);
+    }
+    return parts.join('');
+  }
+  function renderUnconfirmedBreakdown(visible, breakdown) {
+    if (!els.unconfirmedBreakdownGrid) return;
+    const questions = visible || visibleQuestions();
+    const b = breakdown || unconfirmedBreakdown(questions);
+    const counts = b.counts || {};
+    const aiConf = aiConfidenceCounts(questions);
+    const parts = [];
+    parts.push(`<div class="breakdown-item breakdown-confirmed">
+      <span class="breakdown-name">مؤكد (أصفر)</span>
+      <strong class="breakdown-count" data-breakdown-count="confirmed">${b.confirmed}</strong>
+      <span class="breakdown-note">يُصحح آليًا</span>
+    </div>`);
+    parts.push(`<div class="breakdown-item breakdown-unconfirmed-total">
+      <span class="breakdown-name">غير مؤكد (الإجمالي)</span>
+      <strong class="breakdown-count" data-breakdown-count="unconfirmed">${b.unconfirmed}</strong>
+      <span class="breakdown-note">${b.unconfirmed - (counts.none || 0)} له جواب غير مؤكد + ${counts.none || 0} بدون جواب</span>
+    </div>`);
+    for (const def of UNCONFIRMED_TYPES) {
+      const n = counts[def.key] || 0;
+      if (def.key === 'other' && !n) continue;
+      const note = def.key === 'none'
+        ? 'لا توجد إجابة في المصدر'
+        : (def.key === 'ai'
+          ? `ثقة: عالية ${aiConf.high} · متوسطة ${aiConf.medium} · ضعيفة ${aiConf.low} · غير محددة ${aiConf.unknown}`
+          : 'غير معتمد للتصحيح');
+      parts.push(`<div class="breakdown-item ${def.cls}">
+        <span class="breakdown-name">غير مؤكد — ${esc(def.label)}</span>
+        <strong class="breakdown-count" data-breakdown-count="${def.key}">${n}</strong>
+        <span class="breakdown-note">${esc(note)}</span>
+      </div>`);
+    }
+    els.unconfirmedBreakdownGrid.innerHTML = parts.join('');
   }
   function isNewSet(q) {
     return !!(q && q._set === 'new');
@@ -1524,7 +1618,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v12');
+      const cache = await caches.open('qudurat-v13');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json', './speech_text.json', './data/speech_text.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
@@ -2305,11 +2399,17 @@
       const a = state.answers[q._id];
       if (a && a.choice != null && q._hasAnswer && a.choice === q.correct_answer) correct++;
     }
-    const noAnswer = visible.filter(q => !q._hasAnswer && !q._userAnswer).length;
+    const breakdown = unconfirmedBreakdown(visible);
+    const noAnswer = breakdown.unconfirmed;
     if (els.statTotal) els.statTotal.textContent = String(total);
     if (els.statAnswered) els.statAnswered.textContent = String(answered);
     if (els.statCorrect) els.statCorrect.textContent = String(correct);
     if (els.statNoAnswer) els.statNoAnswer.textContent = String(noAnswer);
+    if (els.statNoAnswerBreakdown) {
+      els.statNoAnswerBreakdown.innerHTML = typeBreakdownChipsHtml(breakdown.counts, { compact: true, showZero: false });
+    }
+    if (els.noAnswerBtnCount) els.noAnswerBtnCount.textContent = `(${noAnswer})`;
+    renderUnconfirmedBreakdown(visible, breakdown);
     if (els.globalProgressPill) els.globalProgressPill.textContent = `${answered} / ${total} مُجاب`;
   }
 
@@ -2422,13 +2522,23 @@
     });
     const allMissing = entries.flatMap(e => e[1].missing);
     const total = allMissing.length;
-    const withUnconfirmed = allMissing.filter(q => !!q._sourceUnconfirmedLabel).length;
-    const withoutSource = total - withUnconfirmed;
-    els.noAnswerList.innerHTML = `<div class="muted small" style="margin-bottom:8px">الإجمالي: ${total} سؤال — منها ${withUnconfirmed} بجواب غير مؤكد من المصدر (يظهر موسومًا بمصدره وغير معتمد للتصحيح)، و${withoutSource} بلا جواب في المصدر.</div>` + (entries.length ? entries.map(([key, v]) => `
-      <button class="test-item" data-no-answer-key="${esc(key)}">
+    const missingCounts = unconfirmedBreakdown(allMissing).counts;
+    const withUnconfirmed = total - (missingCounts.none || 0);
+    const withoutSource = missingCounts.none || 0;
+    const summaryChips = typeBreakdownChipsHtml(missingCounts, { compact: false, showZero: true });
+    els.noAnswerList.innerHTML = `<div class="no-answer-summary">
+      <div class="muted small" style="margin-bottom:6px">الإجمالي: ${total} سؤال — منها ${withUnconfirmed} بجواب غير مؤكد من المصدر (يظهر موسومًا بمصدره وغير معتمد للتصحيح)، و${withoutSource} بلا جواب في المصدر.</div>
+      <div class="type-chip-row" id="noAnswerSummaryChips">${summaryChips}</div>
+    </div>` + (entries.length ? entries.map(([key, v]) => {
+      const cb = unconfirmedBreakdown(v.missing).counts;
+      const groupChips = typeBreakdownChipsHtml(cb, { compact: true, showZero: false });
+      return `
+      <button class="test-item no-answer-item" data-no-answer-key="${esc(key)}">
         <span class="test-item-title">${esc(v.label)}</span>
         <span class="test-item-meta">${v.missing.length} من ${v.all.length}</span>
-      </button>`).join('') : '<div class="muted">لا توجد أسئلة محمّلة.</div>');
+        <span class="type-chip-row">${groupChips}</span>
+      </button>`;
+    }).join('') : '<div class="muted">لا توجد أسئلة محمّلة.</div>');
     els.noAnswerList.querySelectorAll('[data-no-answer-key]').forEach(btn => {
       btn.addEventListener('click', () => {
         const key = btn.getAttribute('data-no-answer-key');

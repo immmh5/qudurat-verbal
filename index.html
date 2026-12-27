@@ -29,7 +29,7 @@
       <div class="side-actions">
         <button id="continueBtn" class="btn primary block">كمّل من حيث وقفت</button>
         <button id="reviewPageBtn" class="btn ghost block">📌 منطقة الأخطاء</button>
-        <button id="noAnswerBtn" class="btn ghost block">بدون إجابة مؤكدة</button>
+        <button id="noAnswerBtn" class="btn ghost block">غير مؤكد / بدون جواب <span id="noAnswerBtnCount"></span></button>
         <button id="refreshBtn" class="btn ghost block">تحديث الأسئلة</button>
       </div>
 
@@ -51,7 +51,7 @@
         <button id="restoreBtn" class="btn ghost block small-btn">استيراد نسخة احتياطية</button>
         <input id="restoreInput" type="file" accept="application/json,.json" class="hidden">
         <div class="muted tiny" id="saveStatus">التقدم يُحفظ على هذا الجهاز</div>
-        <div class="muted tiny">النسخة المعروضة: <strong>v12</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
+        <div class="muted tiny">النسخة المعروضة: <strong>v13</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
         <div class="muted tiny">الصوت العربي (قراءة السؤال والخيارات) يعمل من ملفات الموقع نفسه، بدون سيرفر وبدون إنترنت بعد تجهيز الموقع للعمل بدون اتصال، بقراءة أسرع وحركات خفيفة عند الحاجة فقط.</div>
         <div class="muted tiny">للاستخدام بدون نت: افتح الموقع مرة وهو متصل، ثم من المتصفح اختر "تثبيت/Install" أو "إضافة للشاشة الرئيسية". بعدها يفتح بدون نت.</div>
       </div>
@@ -87,8 +87,21 @@
           <div class="stat-value" id="statCorrect">0</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">بدون إجابة مؤكدة (تشمل غير المؤكد)</div>
+          <div class="stat-label">غير مؤكد / بدون جواب</div>
           <div class="stat-value" id="statNoAnswer">0</div>
+          <div class="stat-sub" id="statNoAnswerBreakdown"></div>
+        </div>
+      </section>
+
+      <section class="panel breakdown-panel" id="unconfirmedBreakdown">
+        <div class="panel-head">
+          <div>
+            <h3>تفصيل غير المؤكد وبدون الجواب</h3>
+            <p class="muted small">المؤكد (أصفر) فقط يُصحح آليًا. غير المؤكد (إيهاب بألوانه أو AI بثقته) يظهر مع مصدره ولا يُصحح، وبدون جواب لا توجد له إجابة في المصدر.</p>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="breakdown-grid" id="unconfirmedBreakdownGrid"></div>
         </div>
       </section>
 
@@ -110,7 +123,7 @@
             <div class="empty-icon">📚</div>
             <h3>جاهز نبدأ؟</h3>
             <p class="muted">اختر اختبارًا من القائمة، أو اضغط <strong>كمّل من حيث وقفت</strong>.</p>
-            <p class="muted small">ملاحظة: الأسئلة بدون إجابة صحيحة مؤكدة ستُعرض للمذاكرة فقط <strong>بدون تصحيح</strong>، وإذا كان لها جواب غير مؤكد من المصدر (أزرق/أخضر/خط من إيهاب أو AI بثقة) فسيظهر موسومًا بعدم التأكيد ومع مصدره.</p>
+            <p class="muted small">ملاحظة: الأسئلة غير المؤكدة أو بدون جواب تُعرض للمذاكرة فقط <strong>بدون تصحيح</strong>. إن كان لها جواب غير مؤكد من المصدر (أزرق/أخضر/خط تحت الجواب/لون غير محدد من إيهاب أو AI بثقته) فسيظهر موسومًا بعدم التأكيد ومع مصدره.</p>
           </div>
 
           <div id="questionView" class="question-view hidden">
@@ -269,8 +282,8 @@
       <section class="panel" id="noAnswerPanel" style="display:none">
         <div class="panel-head">
           <div>
-            <h3>بدون إجابة مؤكدة (تشمل غير المؤكد)</h3>
-            <p class="muted small">عدد الأسئلة التي لا تملك إجابة مؤكدة بعد، لكل اختبار. بعضها له جواب غير مؤكد من المصدر (أزرق/أخضر/خط تحت الجواب من إيهاب أو AI بثقة) يظهر موسومًا بعدم التأكيد ومع مصدره، ولا يُعتمد للتصحيح، وبعضها لا يوجد جواب في المصدر. اضغط على اختبار لفتحها.</p>
+            <h3>غير مؤكد / بدون جواب</h3>
+            <p class="muted small">عدد الأسئلة التي لا تملك إجابة مؤكدة بعد، مفصّلًا حسب النوع: أزرق سماوي وأخضر وخط تحت الجواب ولون غير محدد من إيهاب، وAI غير مضمون بثقته، وبدون جواب في المصدر. غير المؤكد يظهر موسومًا بمصدره ولا يُعتمد للتصحيح. اضغط على اختبار لفتحه.</p>
           </div>
           <button id="noAnswerCloseBtn" class="btn ghost small-btn">رجوع</button>
         </div>
