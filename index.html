@@ -34,6 +34,14 @@
       </div>
 
       <div class="side-section">
+        <div class="side-title">إعادة الحل / الإجابات</div>
+        <button id="hideAllAnswersBtn" class="btn ghost block small-btn">🙈 إخفاء كل الإجابات (لإعادة الحل)</button>
+        <button id="unhideAllAnswersBtn" class="btn ghost block small-btn">👁️ إظهار كل الإجابات المخفية</button>
+        <button id="clearAllAnswersBtn" class="btn ghost danger-ghost block small-btn">🧹 مسح كل الإجابات والمحاولات</button>
+        <div class="muted tiny">«الإخفاء» يبقي المحاولات القديمة في السجل لكن يعيد الاختبار فارغًا. «المسح» يحذف الإجابات والمحاولات نهائيًا.</div>
+      </div>
+
+      <div class="side-section">
         <div class="side-title">الاختبارات — كل 10 أقسام مع بعض</div>
         <div id="testsList" class="tests-list">
           <div class="muted small">جارٍ تحميل الأسئلة...</div>
@@ -51,7 +59,7 @@
         <button id="restoreBtn" class="btn ghost block small-btn">استيراد نسخة احتياطية</button>
         <input id="restoreInput" type="file" accept="application/json,.json" class="hidden">
         <div class="muted tiny" id="saveStatus">التقدم يُحفظ على هذا الجهاز</div>
-        <div class="muted tiny">النسخة المعروضة: <strong>v14</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
+        <div class="muted tiny">النسخة المعروضة: <strong>v15</strong> — للتأكد افتح الكونسول واكتب <code>caches.keys()</code>.</div>
         <div class="muted tiny">الصوت العربي (قراءة السؤال والخيارات) يعمل من ملفات الموقع نفسه، بدون سيرفر وبدون إنترنت بعد تجهيز الموقع للعمل بدون اتصال، بقراءة أسرع وحركات خفيفة عند الحاجة فقط.</div>
         <div class="muted tiny">للاستخدام بدون نت: افتح الموقع مرة وهو متصل، ثم من المتصفح اختر "تثبيت/Install" أو "إضافة للشاشة الرئيسية". بعدها يفتح بدون نت.</div>
       </div>
@@ -169,6 +177,7 @@
             <div class="review-badge-row"><span id="reviewBadge" class="review-badge hidden"></span></div>
 
             <div class="tts-row">
+              <label class="tts-toggle" title="يرتّب الخيارات عشوائيًا لكل سؤال في الجلسة (يتجاهل الأسئلة التي تشير إلى خيارات مثل «ما سبق»)"><input type="checkbox" id="shuffleOptionsToggle"> 🔀 خلط الخيارات</label>
               <label class="tts-toggle"><input type="checkbox" id="autoSpeakToggle"> تشغيل تلقائي</label>
               <label class="tts-toggle">الصوت
                 <select id="ttsVoiceSelect" class="tts-select">
@@ -216,7 +225,8 @@
             <p id="resultSummary" class="muted"></p>
             <div class="result-grid" id="resultGrid"></div>
             <div class="result-actions">
-              <button id="reviewWrongBtn" class="btn primary">راجع الأخطاء</button>
+              <button id="retakeResultBtn" class="btn primary">🔁 إعادة الاختبار (إخفاء الإجابات)</button>
+              <button id="reviewWrongBtn" class="btn ghost">راجع الأخطاء</button>
               <button id="backHomeBtn" class="btn ghost">رجوع للرئيسية</button>
             </div>
           </div>
@@ -296,6 +306,12 @@
           <div class="muted small" id="selectedTestInfo">لم يتم اختيار اختبار</div>
         </div>
         <div class="panel-body">
+          <div class="retake-actions">
+            <button id="retakeTestBtn" class="btn ghost small-btn">🔁 إعادة الاختبار (إخفاء الإجابات)</button>
+            <button id="unhideTestBtn" class="btn ghost small-btn hidden">👁️ إظهار الإجابات المخفية</button>
+            <button id="clearTestBtn" class="btn ghost danger-ghost small-btn">🧹 مسح إجابات هذا الاختبار</button>
+            <span id="testAnswerState" class="muted tiny"></span>
+          </div>
           <div id="questionList" class="question-list">
             <div class="muted">اختر اختبارًا من الشريط الجانبي.</div>
           </div>

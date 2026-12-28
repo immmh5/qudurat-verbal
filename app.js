@@ -10,6 +10,8 @@
     mode: 'learn',        // learn | test | flash
     index: 0,
     answers: {},          // qid -> { choice, correct, graded, at } (last attempt summary, compat)
+    hiddenAnswers: new Set(), // qids whose saved answers are hidden for retaking (history stays)
+    shuffleOptions: false,    // shuffle displayed options per question in each session
     reviews: {},          // legacy compat (migrated into mistakes/attempts)
     mistakes: {},         // qid -> { inMistakes, reasons:{wrong,unsure,manual}, addedAt, lastAt }
     attemptsByQid: {},    // qid -> [ {attempt, qid, testKey, questionNumber, choice, correct, at, durationMs, mode, sessionId} ]
@@ -123,6 +125,15 @@
     backHomeBtn: document.getElementById('backHomeBtn'),
     questionList: document.getElementById('questionList'),
     selectedTestInfo: document.getElementById('selectedTestInfo'),
+    retakeTestBtn: document.getElementById('retakeTestBtn'),
+    clearTestBtn: document.getElementById('clearTestBtn'),
+    unhideTestBtn: document.getElementById('unhideTestBtn'),
+    testAnswerState: document.getElementById('testAnswerState'),
+    retakeResultBtn: document.getElementById('retakeResultBtn'),
+    shuffleOptionsToggle: document.getElementById('shuffleOptionsToggle'),
+    hideAllAnswersBtn: document.getElementById('hideAllAnswersBtn'),
+    clearAllAnswersBtn: document.getElementById('clearAllAnswersBtn'),
+    unhideAllAnswersBtn: document.getElementById('unhideAllAnswersBtn'),
   };
 
   // ---------- Utils ----------
@@ -142,6 +153,41 @@
     let h = 0;
     for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }
     return Math.abs(h).toString(36);
+  }
+  // Hidden answers: keep saved answers/attempts, but treat them as blank for retaking.
+  function isAnswerHidden(qid) {
+    return !!(state.hiddenAnswers && state.hiddenAnswers.has(qid));
+  }
+  function activeAnswer(qid) {
+    return isAnswerHidden(qid) ? null : state.answers[qid];
+  }
+  // Option shuffle: deterministic per question+session; skipped when options refer to order.
+  const UNSAFE_SHUFFLE_RE = /(?:ما\s*سبق|أعلاه|اعلاه|أعلاها|جميع\s*ما\s*سبق|كل\s*ما\s*سبق|الخيار\s*[أ-د]|الخيارين|كلا\s*الخيار|كلاهما|كليهما)/;
+  function isShuffleSafe(q) {
+    if (!q || !Array.isArray(q.options) || q.options.length < 2) return false;
+    return !q.options.some(o => UNSAFE_SHUFFLE_RE.test(String((o && o.text) || '')));
+  }
+  function seededShuffle(arr, seedStr) {
+    let seed = 2166136261;
+    for (let i = 0; i < seedStr.length; i++) {
+      seed ^= seedStr.charCodeAt(i);
+      seed = Math.imul(seed, 16777619);
+    }
+    const out = arr.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const j = seed % (i + 1);
+      const tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+    }
+    // Always visibly change the order when shuffling is enabled.
+    if (out.length > 1 && out.every((o, i) => o.label === arr[i].label)) out.push(out.shift());
+    return out;
+  }
+  function displayOptions(q) {
+    const opts = (q && Array.isArray(q.options)) ? q.options : [];
+    if (!state.shuffleOptions || !isShuffleSafe(q)) return opts;
+    const seed = `${q._id || ''}|${state.session?.id || ''}|${state.session?.startedAt || ''}`;
+    return seededShuffle(opts, seed);
   }
   function hasCorrect(q) {
     return q && typeof q.correct_answer === 'string' && q.correct_answer.trim() !== '' && !q.needs_review_for_answer;
@@ -403,6 +449,9 @@
         out[field] = remapped;
       }
     }
+    if (Array.isArray(out.hidden_answers)) {
+      out.hidden_answers = out.hidden_answers.map(aliasQid);
+    }
     if (out.last_position && Array.isArray(out.last_position.questionIds)) {
       out.last_position = { ...out.last_position, questionIds: out.last_position.questionIds.map(aliasQid) };
     }
@@ -596,6 +645,7 @@
     out.mistakes = (out.mistakes && typeof out.mistakes === 'object') ? { ...out.mistakes } : {};
     out.attemptsByQid = (out.attemptsByQid && typeof out.attemptsByQid === 'object') ? { ...out.attemptsByQid } : {};
     out.reviews = (out.reviews && typeof out.reviews === 'object') ? { ...out.reviews } : {};
+    out.hidden_answers = Array.isArray(out.hidden_answers) ? out.hidden_answers.filter(x => typeof x === 'string') : [];
 
     // normalize existing attempts
     for (const [qid, arr] of Object.entries(out.attemptsByQid)) {
@@ -847,6 +897,7 @@
         questionIds: state.questions.map(q => q._id),
       } : (migrateProgressData(loadLocalProgress())?.last_position || null),
       answers,
+      hidden_answers: Array.from(state.hiddenAnswers || []),
       mistakes: state.mistakes || {},
       attemptsByQid: state.attemptsByQid || {},
       // keep legacy key for backward compat (not used as source of truth)
@@ -927,6 +978,7 @@
       version: Math.max(Number(base.version||1), Number(other.version||1), 3),
       updated_at: (st >= lt ? (base.updated_at || other.updated_at) : (other.updated_at || base.updated_at)) || nowIso(),
       answers,
+      hidden_answers: Array.from(new Set([...(other.hidden_answers || []), ...(base.hidden_answers || [])])),
       attemptsByQid,
       mistakes,
       reviews: { ...(other.reviews||{}), ...(base.reviews||{}) }, // legacy preserved
@@ -1073,7 +1125,7 @@
   }
 
   function renderOptions(q) {
-    const a = isBlankReopen(q) ? null : state.answers[q._id];
+    const a = isBlankReopen(q) ? null : activeAnswer(q._id);
     const chosen = a ? a.choice : null;
     const showResult = shouldShowResult(q);
 
@@ -1086,7 +1138,7 @@
       return;
     }
 
-    q.options.forEach((opt, i) => {
+    displayOptions(q).forEach((opt, i) => {
       const btn = document.createElement('button');
       btn.className = 'option-btn';
       btn.dataset.label = opt.label;
@@ -1119,7 +1171,7 @@
   }
   function shouldShowResult(q) {
     if (isBlankReopen(q)) return false;
-    const a = state.answers[q._id];
+    const a = activeAnswer(q._id);
     if (!a || a.choice == null) return false;
     if (state.mode === 'learn') return true;
     if (state.mode === 'flash') return !!a.revealed;
@@ -1136,7 +1188,7 @@
   }
 
   function renderFeedback(q) {
-    const a = isBlankReopen(q) ? null : state.answers[q._id];
+    const a = isBlankReopen(q) ? null : activeAnswer(q._id);
     els.feedbackBox.className = 'feedback hidden';
     els.feedbackBox.innerHTML = '';
 
@@ -1315,7 +1367,7 @@
   }
 
   function optionsSpeechLine(q) {
-    const opts = (q && q.options ? q.options : [])
+    const opts = (q ? displayOptions(q) : [])
       .map(o => cleanSpeechPart(vocalizedText(o && o.text != null ? o.text : '')))
       .filter(Boolean);
     if (!opts.length) return '';
@@ -1334,7 +1386,7 @@
     }
     const qtext = cleanSpeechPart(vocalizedText(q.question || ''));
     if (qtext) parts.push(ensureQuestionTerminal(qtext));
-    const opts = (q.options || [])
+    const opts = displayOptions(q)
       .map(o => cleanSpeechPart(vocalizedText(o && o.text != null ? o.text : '')))
       .filter(Boolean);
     if (opts.length) {
@@ -1870,6 +1922,7 @@
   function applyProgressToState(merged) {
     if (!merged) return;
     state.answers = merged.answers || {};
+    state.hiddenAnswers = new Set(Array.isArray(merged.hidden_answers) ? merged.hidden_answers : []);
     state.reviews = merged.reviews || {};
     state.mistakes = merged.mistakes || {};
     state.attemptsByQid = merged.attemptsByQid || {};
@@ -1894,7 +1947,7 @@
     // Extra safety: cache core files from page too (helps even before SW controls page)
     if (!('caches' in window)) return;
     try {
-      const cache = await caches.open('qudurat-v14');
+      const cache = await caches.open('qudurat-v15');
       const assets = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest', './icon.svg', './questions.json', './data/questions.json', './new_questions.json', './data/new_questions.json', './sections_map.json', './data/sections_map.json', './speech_text.json', './data/speech_text.json'];
       await Promise.allSettled(assets.map(async (url) => {
         const existing = await cache.match(url, { ignoreSearch: true });
@@ -2248,7 +2301,10 @@
     const q = currentQuestion();
     if (!q) return;
     state.blankReopenQids.delete(q._id);
-    const a = state.answers[q._id] || {};
+    const a = activeAnswer(q._id) || {};
+    if (state.hiddenAnswers && state.hiddenAnswers.delete(q._id)) {
+      // answering a hidden question makes the new answer visible
+    }
     // in test mode after finish, ignore
     if (state.mode === 'test' && state.session?.finished) return;
     // allow multiple attempts (each is recorded). In test mode block after finish only.
@@ -2286,7 +2342,7 @@
       els.userAnswerPicker.classList.add('hidden');
       return;
     }
-    q.options.forEach((opt) => {
+    displayOptions(q).forEach((opt) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = `${opt.label} — ${opt.text}`;
@@ -2419,7 +2475,7 @@
   function toggleReveal() {
     const q = currentQuestion();
     if (!q) return;
-    const a = state.answers[q._id] || { choice: null, correct: null, graded: q._hasAnswer, at: nowIso() };
+    const a = activeAnswer(q._id) || { choice: null, correct: null, graded: q._hasAnswer, at: nowIso() };
     a.revealed = !a.revealed;
     a.at = nowIso();
     state.answers[q._id] = a;
@@ -2435,7 +2491,7 @@
     const total = state.questions.length;
     let answered = 0, correct = 0, wrong = 0, ungraded = 0, unanswered = 0;
     for (const q of state.questions) {
-      const a = state.answers[q._id];
+      const a = activeAnswer(q._id);
       if (!a || a.choice == null) { unanswered++; continue; }
       answered++;
       if (!q._hasAnswer) { ungraded++; continue; }
@@ -2463,7 +2519,7 @@
 
   function reviewWrong() {
     const wrongQs = state.questions.filter(q => {
-      const a = state.answers[q._id];
+      const a = activeAnswer(q._id);
       return a && a.choice != null && q._hasAnswer && a.choice !== q.correct_answer;
     });
     if (!wrongQs.length) {
@@ -2533,7 +2589,7 @@
 
   function firstUnanswered() {
     for (const q of visibleQuestions()) {
-      const a = state.answers[q._id];
+      const a = activeAnswer(q._id);
       if (!a || a.choice == null) {
         // find index within its group
         const g = getGroups().find(x => x.questions.some(y => y._id === q._id));
@@ -2638,6 +2694,126 @@
     return groups;
   }
 
+  // ---------- Retake / hide / clear answers ----------
+  function questionsHaveProgress(qs) {
+    return (qs || []).some(q => {
+      const a = state.answers[q._id];
+      return isAnswerHidden(q._id) || (a && a.choice != null) || (Array.isArray(state.attemptsByQid[q._id]) && state.attemptsByQid[q._id].length > 0);
+    });
+  }
+  function rerenderAfterAnswerChange() {
+    renderStats();
+    renderTestsList();
+    renderQuestionList();
+    renderReviewPage();
+    if (!els.questionView.classList.contains('hidden')) renderQuestion();
+  }
+  function hideAnswersForQuestions(qs) {
+    let count = 0;
+    for (const q of qs || []) {
+      if (!questionsHaveProgress([q])) continue;
+      if (!state.hiddenAnswers.has(q._id)) { state.hiddenAnswers.add(q._id); count++; }
+    }
+    saveLocalProgress();
+    rerenderAfterAnswerChange();
+    return count;
+  }
+  function unhideAnswersForQuestions(qs) {
+    let count = 0;
+    for (const q of qs || []) {
+      if (state.hiddenAnswers.delete(q._id)) count++;
+    }
+    saveLocalProgress();
+    rerenderAfterAnswerChange();
+    return count;
+  }
+  function clearAnswersForQuestions(qs) {
+    let count = 0;
+    for (const q of qs || []) {
+      const qid = q._id;
+      if (state.answers[qid]) { delete state.answers[qid]; count++; }
+      if (state.attemptsByQid[qid]) { delete state.attemptsByQid[qid]; count++; }
+      if (state.reviews && state.reviews[qid]) delete state.reviews[qid];
+      state.hiddenAnswers.delete(qid);
+      state.blankReopenQids.delete(qid);
+    }
+    saveLocalProgress();
+    rerenderAfterAnswerChange();
+    return count;
+  }
+  function updateTestAnswerControls() {
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    const qs = g ? g.questions : [];
+    const activeAnswered = qs.filter(q => { const a = activeAnswer(q._id); return a && a.choice != null; }).length;
+    const hiddenCount = qs.filter(q => isAnswerHidden(q._id)).length;
+    const hasProgress = questionsHaveProgress(qs);
+    if (els.retakeTestBtn) els.retakeTestBtn.disabled = !g || !hasProgress;
+    if (els.clearTestBtn) els.clearTestBtn.disabled = !g || !hasProgress;
+    if (els.unhideTestBtn) {
+      els.unhideTestBtn.classList.toggle('hidden', hiddenCount === 0);
+      els.unhideTestBtn.disabled = hiddenCount === 0;
+    }
+    if (els.testAnswerState) {
+      if (!g) els.testAnswerState.textContent = '';
+      else {
+        const parts = [`مُجاب ${activeAnswered} من ${qs.length}`];
+        if (hiddenCount) parts.push(`مخفي ${hiddenCount}`);
+        els.testAnswerState.textContent = parts.join(' · ');
+      }
+    }
+  }
+  function retakeCurrentTest() {
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    if (!g || !g.questions.length) {
+      alert('اختر اختبارًا أولًا من الشريط الجانبي.');
+      return;
+    }
+    hideAnswersForQuestions(g.questions);
+    const mode = state.mode === 'test' ? 'test' : (state.mode || 'learn');
+    startSession(mode, g.questions, 0);
+    setSaveStatus('تم إخفاء الإجابات القديمة وبدأ اختبار جديد. الإجابات القديمة محفوظة.');
+  }
+  function hideSelectedTestAnswers() {
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    if (!g) { alert('اختر اختبارًا أولًا.'); return; }
+    const n = hideAnswersForQuestions(g.questions);
+    setSaveStatus(n ? `تم إخفاء إجابات الاختبار (${n} سؤالًا).` : 'لا توجد إجابات ظاهرة لإخفائها.');
+  }
+  function unhideSelectedTestAnswers() {
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    if (!g) return;
+    const n = unhideAnswersForQuestions(g.questions);
+    setSaveStatus(`تم إرجاع ${n} إجابة مخفية.`);
+  }
+  function clearSelectedTestAnswers() {
+    const g = getGroups().find(x => x.key === state.selectedTestKey);
+    if (!g) { alert('اختر اختبارًا أولًا.'); return; }
+    if (!questionsHaveProgress(g.questions)) { alert('لا توجد إجابات أو محاولات محفوظة لهذا الاختبار.'); return; }
+    if (!confirm(`سيتم مسح إجابات ومحاولات هذا الاختبار نهائيًا (${g.label}). تبقى منطقة الأخطاء كما هي. متابعة؟`)) return;
+    clearAnswersForQuestions(g.questions);
+    setSaveStatus('تم مسح إجابات ومحاولات الاختبار المحدد.');
+  }
+  function hideAllAnswersAction() {
+    const qs = visibleQuestions();
+    const n = hideAnswersForQuestions(qs);
+    setSaveStatus(n ? `تم إخفاء إجابات كل الاختبارات (${n} سؤالًا).` : 'لا توجد إجابات ظاهرة لإخفائها.');
+  }
+  function unhideAllAnswersAction() {
+    const n = unhideAnswersForQuestions(visibleQuestions());
+    setSaveStatus(`تم إرجاع ${n} إجابة مخفية.`);
+  }
+  function clearAllAnswersAction() {
+    if (!confirm('سيتم مسح كل الإجابات والمحاولات المحفوظة لكل الأسئلة نهائيًا. تبقى منطقة الأخطاء كما هي. يُفضّل تنزيل نسخة احتياطية أولًا. متابعة؟')) return;
+    state.answers = {};
+    state.attemptsByQid = {};
+    state.reviews = {};
+    state.hiddenAnswers.clear();
+    state.blankReopenQids.clear();
+    saveLocalProgress();
+    rerenderAfterAnswerChange();
+    setSaveStatus('تم مسح كل الإجابات والمحاولات المحفوظة.');
+  }
+
   function renderTestsList() {
     const groups = getGroups();
     if (!groups.length) {
@@ -2646,7 +2822,7 @@
     }
     if (!els.testsList) return;
     const renderBtn = g => {
-      const answered = g.questions.filter(q => state.answers[q._id] && state.answers[q._id].choice != null).length;
+      const answered = g.questions.filter(q => { const a = activeAnswer(q._id); return a && a.choice != null; }).length;
       const active = state.selectedTestKey === g.key ? 'active' : '';
       return `
         <button class="test-item ${active}" data-test-key="${esc(g.key)}">
@@ -2669,10 +2845,10 @@
     const visible = visibleQuestions();
     const total = visible.length;
     const visibleIds = new Set(visible.map(q => q._id));
-    const answered = Object.keys(state.answers || {}).filter(k => visibleIds.has(k) && state.answers[k] && state.answers[k].choice != null).length;
+    const answered = Object.keys(state.answers || {}).filter(k => visibleIds.has(k) && !isAnswerHidden(k) && state.answers[k] && state.answers[k].choice != null).length;
     let correct = 0;
     for (const q of visible) {
-      const a = state.answers[q._id];
+      const a = activeAnswer(q._id);
       if (a && a.choice != null && q._hasAnswer && a.choice === q.correct_answer) correct++;
     }
     const breakdown = unconfirmedBreakdown(visible);
@@ -2687,6 +2863,7 @@
     if (els.noAnswerBtnCount) els.noAnswerBtnCount.textContent = `(${noAnswer})`;
     renderUnconfirmedBreakdown(visible, breakdown);
     if (els.globalProgressPill) els.globalProgressPill.textContent = `${answered} / ${total} مُجاب`;
+    updateTestAnswerControls();
   }
 
   function renderQuestionList() {
@@ -2694,17 +2871,20 @@
     if (!g) {
       els.selectedTestInfo.textContent = 'لم يتم اختيار اختبار';
       els.questionList.innerHTML = '<div class="muted">اختر اختبارًا من الشريط الجانبي.</div>';
+      updateTestAnswerControls();
       return;
     }
     els.selectedTestInfo.textContent = `${g.label} — ${g.questions.length} سؤال`;
     els.questionList.innerHTML = g.questions.map(q => {
-      const a = state.answers[q._id];
+      const a = activeAnswer(q._id);
+      const wasHidden = isAnswerHidden(q._id) && !!(state.answers[q._id] && state.answers[q._id].choice != null);
       const m = state.mistakes[q._id];
       const inMistakes = m && m.inMistakes;
       const unconf = q._sourceUnconfirmedLabel
         ? `<span class="status-unconfirmed">جواب غير مؤكد (${esc(q._sourceUnconfirmedLabel)}) — ${esc(unconfirmedSourceName(q))}</span>`
         : '';
       let status = '<span class="status-neutral">لم يُجب</span>';
+      if (wasHidden) status = '<span class="status-neutral">مخفي (لإعادة الحل)</span>';
       if (a && a.choice != null) {
         if (!q._hasAnswer) status = `<span class="status-neutral">محفوظ (${esc(a.choice)})</span>${unconf ? ' ' + unconf : ''}`;
         else if (a.choice === q.correct_answer) status = `<span class="status-good">صحيح (${esc(a.choice)})</span>`;
@@ -2738,6 +2918,7 @@
         startSession(state.mode || 'learn', group.questions, idx >= 0 ? idx : 0);
       });
     });
+    updateTestAnswerControls();
   }
 
   function selectTest(key) {
@@ -2891,6 +3072,20 @@
       els.restoreBtn.addEventListener('click', () => { if (els.restoreInput) els.restoreInput.click(); });
     }
 
+    if (els.retakeTestBtn) els.retakeTestBtn.addEventListener('click', retakeCurrentTest);
+    if (els.clearTestBtn) els.clearTestBtn.addEventListener('click', clearSelectedTestAnswers);
+    if (els.unhideTestBtn) els.unhideTestBtn.addEventListener('click', unhideSelectedTestAnswers);
+    if (els.retakeResultBtn) els.retakeResultBtn.addEventListener('click', retakeCurrentTest);
+    if (els.hideAllAnswersBtn) els.hideAllAnswersBtn.addEventListener('click', hideAllAnswersAction);
+    if (els.unhideAllAnswersBtn) els.unhideAllAnswersBtn.addEventListener('click', unhideAllAnswersAction);
+    if (els.clearAllAnswersBtn) els.clearAllAnswersBtn.addEventListener('click', clearAllAnswersAction);
+    if (els.shuffleOptionsToggle) els.shuffleOptionsToggle.addEventListener('change', (e) => {
+      state.shuffleOptions = !!e.target.checked;
+      try { localStorage.setItem('qudurat_shuffle_options', state.shuffleOptions ? '1' : '0'); } catch (_) {}
+      if (state.questions.length) renderQuestion();
+      setSaveStatus(state.shuffleOptions ? 'خلط الخيارات مفعّل: يتغيّر ترتيب الخيارات في كل جلسة.' : 'خلط الخيارات متوقف: ترتيب الخيارات الأصلي.');
+    });
+
     els.modeSwitch.addEventListener('click', (e) => {
       const btn = e.target.closest('.mode-btn');
       if (!btn) return;
@@ -3040,9 +3235,10 @@
       if (e.key >= '1' && e.key <= '5') {
         const idx = Number(e.key) - 1;
         const q = currentQuestion();
-        if (q && q.options[idx]) {
+        const opts = q ? displayOptions(q) : [];
+        if (q && opts[idx]) {
           e.preventDefault();
-          onChoose(q.options[idx].label);
+          onChoose(opts[idx].label);
         }
       } else if (e.key === 'Enter' && e.shiftKey) {
         e.preventDefault();
@@ -3089,6 +3285,8 @@
   }
 
   async function init() {
+    try { state.shuffleOptions = localStorage.getItem('qudurat_shuffle_options') === '1'; } catch (_) { state.shuffleOptions = false; }
+    if (els.shuffleOptionsToggle) els.shuffleOptionsToggle.checked = state.shuffleOptions;
     bindEvents();
     initTTS();
     try { await loadSectionMap(); } catch (e) { console.warn('section map load failed', e); }
@@ -3111,6 +3309,7 @@
     const merged = mergeProgress(local, server);
     if (merged) {
       if (merged.answers) state.answers = merged.answers;
+      state.hiddenAnswers = new Set(Array.isArray(merged.hidden_answers) ? merged.hidden_answers : []);
       if (merged.reviews) state.reviews = merged.reviews;
       if (merged.mistakes) state.mistakes = merged.mistakes;
       if (merged.attemptsByQid) state.attemptsByQid = merged.attemptsByQid;

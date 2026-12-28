@@ -649,3 +649,12 @@ kbd {
 }
 .update-btn:hover{ background:#f4faf7; border-color:#f4faf7; }
 .update-btn:disabled{ opacity:.7; cursor:default; }
+
+/* Retake / hide answers / option shuffle (v15) */
+.retake-actions{
+  display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+  margin:0 0 12px; padding:10px 12px;
+  background:#fbf8f2; border:1px dashed var(--line); border-radius:10px;
+}
+.retake-actions .btn:disabled{ opacity:.5; cursor:not-allowed; }
+.side-section .btn.small-btn + .btn.small-btn{ margin-top:6px; }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'qudurat-v14';
+const CACHE_NAME = 'qudurat-v15';
 const CORE_ASSETS = [
   './',
   './index.html',
